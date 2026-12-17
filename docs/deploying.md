@@ -78,8 +78,9 @@ presentation.
 Keygen writes into the directory:
 
 - `deployment.json`, the public deployment. It holds the deployment identifier, n, t, the credential type, the claim
-  name, the audience, the issuers, the lifetime and every operator's signing public key and public share. It is not
-  secret. Publish it, so that holders and apps can check what they talk to.
+  name, the audience, the issuers, `statusListKeys` (the HTTPS address of the key set the status lists are signed
+  with), the lifetime and every operator's signing public key and public share. It is not secret. Publish it, so that
+  holders and apps can check what they talk to.
 - `operator-1.json` to `operator-n.json`, one configuration per operator. Each holds that operator's signing secret key
   and PRF key share and can be read by its owner only.
 
@@ -141,7 +142,9 @@ After deploying:
 2. Start the operators and the relay with their files, as in [operators.md](operators.md).
 3. Check the deployment from the outside. Read the contract state back with `readLedger` (see
    [integrating.md](integrating.md)) and compare its `operatorCount`, `threshold`, `operatorKeys` and `deploymentId`
-   with `deployment.json`, and ask each operator for `/v1/info` and compare its deployment with the file.
+   with `deployment.json`. The contract always holds seven `operatorKeys` slots and those after n are padded with the
+   identity point, so compare only the first n. Ask each operator for `/v1/info` and compare its deployment with the
+   file.
 
 ## Rotation is not supported
 

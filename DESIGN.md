@@ -26,6 +26,8 @@ Midnight can verify ES256 in a circuit since Compact 0.35.0, but a full SD-JWT c
 - Each operator also has a Jubjub Schnorr signing key, which the contract lists.
 - Replacing an operator reshares the same `k` among the new set. Generating a new `k` would change every seed and let users claim twice.
 
+Version 1: the key is dealt by a trusted dealer, the operator CLI's keygen, which holds `k` while it deals the shares and must discard it afterwards. Resharing and operator rotation are not supported yet. See [SECURITY.md](SECURITY.md) and [docs/deploying.md](docs/deploying.md).
+
 ## Getting an attestation
 
 1. The holder's device generates a random `holderSecret` and computes `holderCommitment = persistentHash(domain, holderSecret)`.
@@ -66,6 +68,8 @@ It inserts the nullifier and discloses only the nullifier, the app context and t
 - No database, no personal data in logs, nothing written to disk.
 - Open source with reproducible builds. Later: run in a TEE with remote attestation.
 - The ministry should not run an operator, since it would learn which holders use Midnight.
+
+Version 1: the relay's `client_id` is what is registered as the verifier, and the key is dealt by a trusted dealer that must discard `k`. Resharing and operator rotation are not supported yet. See [SECURITY.md](SECURITY.md) and [docs/deploying.md](docs/deploying.md).
 
 ## Open items
 

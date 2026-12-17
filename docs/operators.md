@@ -178,9 +178,11 @@ phone number. For the signature it also learns the holder commitment, the reques
 partials in `/v1/sign`, the holder's seed.
 
 That is enough to do harm if it is kept. A phone number with the seed lets anyone compute the holder's nullifier for
-every app context and look for it on the chain, which links the holder's activity across apps. A phone number alone
-lets whoever holds t shares of the key brute-force the rest. The design depends on the operator forgetting all of it as
-soon as the request is answered.
+every app context and look for it on the chain, which links the holder's activity across apps. A stored phone
+number lets anyone who later obtains t shares of the key compute that holder's seed directly. And t colluding
+operators can recover phone numbers from seeds or nullifiers by brute force, since there are only about 10^8 numbers.
+This is why the design depends on each operator forgetting all of it as soon as the request is answered, and on the
+operators being independent of one another.
 
 An operator must never store:
 

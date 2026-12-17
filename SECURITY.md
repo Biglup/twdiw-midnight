@@ -50,8 +50,11 @@ These are known and documented, not bugs to report:
   changing every seed. A different set needs a new deployment, and holders start again.
 - **The relay sees the presentation.** The presentation relay holds a presentation in memory until the holder collects
   it. Whoever runs it must be trusted not to keep it, and it is as exposed as an operator while it holds it. Someone who
-  sees the QR code and holds their own valid card can answer the session before the holder does, which disrupts that
-  session only.
+  sees the QR code and holds their own valid card can answer the session before the holder does. The holder's app may
+  collect that presentation, the operators then attest the answerer's number for the holder's commitment, the holder's
+  client learns that number, and the attestation and nullifiers belong to the answerer's number rather than the
+  holder's. It cannot create an extra claim, since one number still yields one nullifier per app context. Holders
+  should scan only codes they opened themselves, and check who asks in the wallet.
 - **The public time bound** of a proof reveals roughly when it was made.
 - **The demo stores secrets in local storage.** The holder secret, the attestation and the storage password of the demo
   page are kept in the browser's local storage, where any script on the page's origin can read them. See

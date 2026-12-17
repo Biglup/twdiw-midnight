@@ -148,8 +148,11 @@ expire. Rate limiting `POST /v1/sessions` and `POST /v1/responses` per client ad
 recommended, so that one client cannot use up the capacity or flood the relay with posts.
 
 One case cannot be closed by the relay. Someone who sees the QR code of a session and holds their own valid card
-can answer the session before the holder does. This only disrupts that session: the holder opens a new one, and the
-answer cannot be used for any other holder commitment.
+can answer the session before the holder does. The holder's app may then collect that presentation. The operators
+attest the answerer's phone number for this holder's commitment, the holder's client learns that number, and the
+resulting attestation and nullifiers belong to the answerer's number, not the holder's. It cannot create an extra
+claim, because one number still yields one nullifier per app context. To avoid it, holders should scan only codes they
+opened themselves, and check the wallet, which shows who asks.
 
 ### The configuration file
 

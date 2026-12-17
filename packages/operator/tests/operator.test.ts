@@ -32,9 +32,23 @@ import {
   scalarToHex,
   verifyAttestationSignature
 } from "@biglup/twdiw-midnight-core";
-import { createTestKey, DEFAULT_CREDENTIAL_TYPE, toBase64Url } from "@biglup/twdiw-midnight-fixtures";
+import {
+  createTestKey,
+  DEFAULT_CREDENTIAL_TYPE,
+  signJwt,
+  statusListKeySet,
+  statusListUrl,
+  TEST_ISSUER_BASE,
+  TEST_ISSUER_KEY,
+  TEST_STATUS_KEY,
+  TEST_STATUS_KEY_ID,
+  toBase64Url
+} from "@biglup/twdiw-midnight-fixtures";
+import type { Credential } from "@biglup/twdiw-verify";
+import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { checkCredentialStatus, OperatorError } from "../src/index.js";
 import {
   APP_CONTEXT,
   attest,
@@ -43,6 +57,7 @@ import {
   collectPartials,
   LIFETIME_SECONDS,
   NOW,
+  STATUS_KEYS_URL,
   proveWithContract,
   type RunningOperators,
   shareBody,
@@ -231,6 +246,16 @@ describe("operator service", () => {
         "with a request time outside the clock skew",
         () => shareBody(testHolder(deployment, { timestamp: NOW - 3600 })),
         "STALE_TIMESTAMP"
+      ],
+      [
+        "with a request time too far in the future",
+        () => shareBody(testHolder(deployment, { timestamp: NOW + 3600 })),
+        "STALE_TIMESTAMP"
+      ],
+      [
+        "that carries two credentials",
+        () => shareBody(testHolder(deployment, { credentialCount: 2 })),
+        "CREDENTIAL_COUNT"
       ],
       [
         "with a tampered signature",
@@ -449,5 +474,87 @@ describe("operator service", () => {
       expect(wrongMethod.status).toBe(405);
       expect(wrongMethod.headers.get("allow")).toBe("POST");
     });
+  });
+});
+
+/**
+ * Signs a status list of the test issuer whose purpose is suspension.
+ *
+ * @param suspendedIndexes The indexes whose bit is set.
+ * @returns The status list JWT.
+ */
+function suspensionList(suspendedIndexes: readonly number[]): string {
+  const bits = Buffer.alloc(16 * 1024);
+
+  for (const index of suspendedIndexes) {
+    bits[Math.floor(index / 8)] = (bits[Math.floor(index / 8)] ?? 0) | (0x80 >> (index % 8));
+  }
+
+  const url = statusListUrl(DEFAULT_CREDENTIAL_TYPE, "s0");
+
+  return signJwt(
+    TEST_STATUS_KEY,
+    { jku: TEST_ISSUER_BASE + "api/keys", kid: TEST_STATUS_KEY_ID, typ: "JWT", alg: "ES256" },
+    {
+      iss: TEST_ISSUER_KEY.did,
+      jti: url,
+      sub: url + "#list",
+      nbf: NOW - 3600,
+      exp: NOW + 82_800,
+      nonce: "E5F6G7H8",
+      vc: {
+        "@context": ["https://www.w3.org/2018/credentials/v1", "https://w3id.org/vc/status-list/2021/v1"],
+        type: ["VerifiableCredential", "StatusList2021Credential"],
+        credentialSubject: {
+          type: "StatusList2021",
+          statusPurpose: "suspension",
+          encodedList: gzipSync(bits).toString("base64")
+        }
+      }
+    }
+  );
+}
+
+describe("credential status check", () => {
+  const list = statusListUrl(DEFAULT_CREDENTIAL_TYPE, "s0");
+
+  /**
+   * Runs the status check for a credential with the given status entries against a list served from memory.
+   *
+   * @param entries The status entries of the credential.
+   * @param suspended The indexes the served list marks as suspended.
+   * @returns The error the check refuses with, or undefined if the credential is clear.
+   */
+  async function check(entries: Credential["status"], suspended: readonly number[] = []) {
+    const fetcher = (url: string) =>
+      url === STATUS_KEYS_URL
+        ? Promise.resolve(statusListKeySet())
+        : url === list
+          ? Promise.resolve(suspensionList(suspended))
+          : Promise.reject(new Error("Not found"));
+
+    try {
+      await checkCredentialStatus({ status: entries } as unknown as Credential, fetcher, STATUS_KEYS_URL, NOW, 300);
+    } catch (error) {
+      if (error instanceof OperatorError) {
+        return error;
+      }
+
+      throw error;
+    }
+
+    return undefined;
+  }
+
+  it("refuses a credential without any status entry", async () => {
+    expect((await check([]))?.code).toBe("CREDENTIAL_STATUS_MISSING");
+  });
+
+  it("refuses a suspended credential", async () => {
+    expect((await check([{ list, index: "7", purpose: "suspension" }], [7]))?.code).toBe("CREDENTIAL_SUSPENDED");
+  });
+
+  it("accepts a credential that is not suspended", async () => {
+    expect(await check([{ list, index: "7", purpose: "suspension" }], [8])).toBeUndefined();
   });
 });

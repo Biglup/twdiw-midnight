@@ -193,6 +193,8 @@ export interface HolderOptions {
   readonly nonce?: string;
   /** The request time. Defaults to {@link NOW}. */
   readonly timestamp?: number;
+  /** How many copies of the credential the presentation carries. Defaults to 1. */
+  readonly credentialCount?: number;
 }
 
 /**
@@ -208,7 +210,9 @@ export function testHolder(deployment: GeneratedDeployment, options: HolderOptio
   const timestamp = options.timestamp ?? NOW;
   const nonce = options.nonce ?? presentationNonce(commitment, deployment.deployment.deploymentId, BigInt(timestamp));
   const presentation = createPresentation({
-    credentials: [issueCredential({ now: NOW, ...options.credential })],
+    credentials: Array.from({ length: options.credentialCount ?? 1 }, () =>
+      issueCredential({ now: NOW, ...options.credential })
+    ),
     audience: options.audience ?? AUDIENCE,
     nonce,
     now: NOW

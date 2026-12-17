@@ -32,7 +32,7 @@ Midnight can verify ES256 in a circuit since Compact 0.35.0, but a full SD-JWT c
 2. The holder scans one QR code. The OID4VP request asks only for the phone number card. Its nonce is `hash(holderCommitment, deploymentId, timestamp)`, so the key binding JWT ties the presentation to this holder's commitment and a copy is useless to anyone else.
 3. The client sends the same presentation to `t` operators. Each operator checks it with twdiw-verify: issuer signature, accepted issuer, expiry, status list, key binding and the nonce.
 4. Each operator returns `y_i = k_i * H1(phone number)` with a proof of equal discrete logarithms against `K_i`. The client combines `t` shares with Lagrange coefficients into `k * H1(phone number)` and sets `seed = H2(k * H1(phone number))`. Fewer than `t` operators cannot compute the seed.
-5. Each operator checks the other shares' proofs, signs `m = persistentHash(domain, holderCommitment, seed, expiry, credentialType)` and keeps nothing. The holder stores `seed` and the signatures on the device. Nothing is written on chain at this step.
+5. Each operator checks the other shares' proofs, signs `m = persistentHash(domain, deploymentId, holderCommitment, seed, expiry, credentialType)` and keeps nothing. The holder stores `seed` and the signatures on the device. Nothing is written on chain at this step.
 
 ## Proving to an app
 
@@ -40,10 +40,10 @@ The contract holds the operator keys, `t`, the accepted credential type and, per
 
 - at least `t` valid signatures over `m` from distinct listed operators
 - `holderCommitment` matches `holderSecret`
-- `expiry` is later than the current block time
+- a public time bound `validUntil`, chosen by the holder near proving time, is not later than `expiry` and is later than the current block time
 - `nullifier = persistentHash(domain, seed, appContext)` is not in the used set
 
-It inserts the nullifier and discloses only the nullifier and the app context. Signatures and seed stay private, so proofs for different apps cannot be linked.
+It inserts the nullifier and discloses only the nullifier, the app context and the time bound. Signatures, seed and expiry stay private, so proofs for different apps cannot be linked. The expiry is compared against the bound instead of the block time because a block time check would publish the exact expiry, which is the same in every proof made from one attestation. Holders round the bound to a coarse value, such as the next hour plus one hour, so it reveals only roughly when the proof was made.
 
 ## Threats
 

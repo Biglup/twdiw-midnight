@@ -92,6 +92,20 @@ function answering(answer: () => Response, calls: unknown[] = []): Fetch {
   };
 }
 
+/**
+ * Creates a fetch that never answers and fails only when its call is aborted.
+ *
+ * @returns The fetch.
+ */
+function never(): Fetch {
+  return (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new TypeError("aborted"));
+      });
+    });
+}
+
 describe("callOperator", () => {
   it("sends GET and JSON POST requests to the route under the base address", async () => {
     const calls: unknown[] = [];
@@ -100,10 +114,15 @@ describe("callOperator", () => {
     expect(await callOperator(fetch, "http://127.0.0.1:1/", "/v1/info")).toEqual({ ok: true });
     expect(await callOperator(fetch, "http://127.0.0.1:1", "/v1/share", { a: 1 })).toEqual({ ok: true });
     expect(calls).toEqual([
-      { input: "http://127.0.0.1:1/v1/info", init: { method: "GET" } },
+      { input: "http://127.0.0.1:1/v1/info", init: { method: "GET", signal: expect.any(AbortSignal) as AbortSignal } },
       {
         input: "http://127.0.0.1:1/v1/share",
-        init: { method: "POST", headers: { "content-type": "application/json" }, body: '{"a":1}' }
+        init: {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: '{"a":1}',
+          signal: expect.any(AbortSignal) as AbortSignal
+        }
       }
     ]);
   });
@@ -121,6 +140,42 @@ describe("callOperator", () => {
     });
     expect((await fault(() => callOperator(bare, "http://a", "/v1/info"))).error).toBe("503");
     expect((await fault(() => callOperator(garbage, "http://a", "/v1/info"))).reason).toBe("INVALID_ANSWER");
+  });
+
+  it("gives up on an operator that never answers", async () => {
+    const hanging = never();
+
+    expect((await fault(() => callOperator(hanging, "http://a", "/v1/info", undefined, undefined, 20))).reason).toBe(
+      "TIMEOUT"
+    );
+  });
+
+  it("gives up on an operator that stops while sending its answer", async () => {
+    const stalled: Fetch = (_input, init) =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener("abort", () => {
+                controller.error(new Error("aborted"));
+              });
+            }
+          })
+        )
+      );
+
+    expect((await fault(() => callOperator(stalled, "http://a", "/v1/info", undefined, undefined, 20))).reason).toBe(
+      "TIMEOUT"
+    );
+  });
+
+  it("reports a call the caller aborted as unreachable, not as a timeout", async () => {
+    const controller = new AbortController();
+    const pending = fault(() => callOperator(never(), "http://a", "/v1/info", undefined, controller.signal, 5000));
+
+    controller.abort();
+
+    expect((await pending).reason).toBe("UNREACHABLE");
   });
 });
 

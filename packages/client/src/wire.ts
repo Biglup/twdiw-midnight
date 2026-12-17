@@ -39,6 +39,9 @@ import { OperatorFault } from "./errors.js";
 /** Sends HTTP requests. The global fetch by default; tests and apps may give their own. */
 export type Fetch = typeof globalThis.fetch;
 
+/** How long, in milliseconds, a call to an operator may take before it is given up on. */
+export const DEFAULT_OPERATOR_TIMEOUT_MS = 15_000;
+
 /** What an operator says about itself in GET /v1/info. */
 export interface OperatorInfo {
   /** The operator's own index, starting from 1. */
@@ -149,34 +152,39 @@ function decoded<T>(decode: () => T): T {
  * @param path The path of the route.
  * @param body The JSON body of a POST, or undefined for a GET.
  * @param signal Aborts the call.
+ * @param timeoutMs How long the call, answer included, may take. Defaults to {@link DEFAULT_OPERATOR_TIMEOUT_MS}.
  * @returns The parsed answer of a successful call.
- * @throws {OperatorFault} UNREACHABLE, INVALID_ANSWER or REFUSED with the service's error code.
+ * @throws {OperatorFault} UNREACHABLE, TIMEOUT, INVALID_ANSWER or REFUSED with the service's error code.
  */
 export async function callOperator(
   fetch: Fetch,
   url: string,
   path: string,
   body?: unknown,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs: number = DEFAULT_OPERATOR_TIMEOUT_MS
 ): Promise<unknown> {
   let response: Response;
   let answer: unknown;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const limit = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+  const timedOut = (): boolean => timeout.aborted && signal?.aborted !== true;
 
   try {
     response = await fetch(url.replace(/\/+$/, "") + path, {
       ...(body === undefined
         ? { method: "GET" }
         : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-      ...(signal === undefined ? {} : { signal })
+      signal: limit
     });
   } catch {
-    throw new OperatorFault("UNREACHABLE");
+    throw new OperatorFault(timedOut() ? "TIMEOUT" : "UNREACHABLE");
   }
 
   try {
     answer = await response.json();
   } catch {
-    throw new OperatorFault("INVALID_ANSWER");
+    throw new OperatorFault(timedOut() ? "TIMEOUT" : "INVALID_ANSWER");
   }
 
   if (!response.ok) {

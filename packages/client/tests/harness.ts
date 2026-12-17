@@ -95,9 +95,14 @@ export interface RecordingFetch {
  *
  * @param tampers The answers to rewrite.
  * @param unreachable Base addresses that fail as if nothing listened there.
+ * @param hanging Full addresses whose calls never answer and fail only when aborted.
  * @returns The fetch and the record of its calls.
  */
-export function recordingFetch(tampers: readonly Tamper[] = [], unreachable: readonly string[] = []): RecordingFetch {
+export function recordingFetch(
+  tampers: readonly Tamper[] = [],
+  unreachable: readonly string[] = [],
+  hanging: readonly string[] = []
+): RecordingFetch {
   const requested: string[] = [];
   const fetch: Fetch = async (input, init) => {
     const url = requestUrl(input);
@@ -106,6 +111,14 @@ export function recordingFetch(tampers: readonly Tamper[] = [], unreachable: rea
 
     if (unreachable.some((base) => url.startsWith(base))) {
       throw new TypeError("fetch failed");
+    }
+
+    if (hanging.includes(url)) {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new TypeError("aborted"));
+        });
+      });
     }
 
     const response = await globalThis.fetch(input, init);

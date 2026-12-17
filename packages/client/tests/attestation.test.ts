@@ -141,6 +141,14 @@ describe("fetchOperatorSet", () => {
     expect(set.failures).toEqual([]);
   });
 
+  it("skips an operator that never answers and keeps the others", async () => {
+    const { fetch } = recordingFetch([], [], [url(3) + "/v1/info"]);
+    const set = await fetchOperatorSet({ operators: urls, fetch, timeoutMs: 200 });
+
+    expect(set.endpoints.map((endpoint) => endpoint.index)).toEqual([1, 2]);
+    expect(set.failures).toEqual([{ url: url(3), stage: "info", reason: "TIMEOUT" }]);
+  });
+
   it("stops when operators report different deployments", async () => {
     const { fetch } = recordingFetch([
       {
@@ -284,6 +292,63 @@ describe("requestAttestation", () => {
     expect(error.failures).toEqual([
       { url: url(1), stage: "sign", reason: "EXPIRY_MISMATCH" },
       { url: url(2), stage: "sign", reason: "INVALID_SIGNATURE" }
+    ]);
+  });
+
+  it("replaces an operator that never gives its partial", async () => {
+    const holder = createHolder();
+    const { fetch } = recordingFetch([], [], [url(1) + "/v1/share"]);
+    const reported: OperatorFailure[] = [];
+    const attestation = await requestAttestation({
+      operators: urls,
+      holder,
+      presentation: presentationFor(generated, holder),
+      timestamp: NOW,
+      fetch,
+      timeoutMs: 200,
+      onFailure: (failure) => reported.push(failure)
+    });
+
+    expect(reported).toEqual([{ url: url(1), stage: "share", reason: "TIMEOUT" }]);
+    expect(signers(attestation)).toEqual([2, 3]);
+  });
+
+  it("replaces an operator that never signs", async () => {
+    const holder = createHolder();
+    const { fetch } = recordingFetch([], [], [url(2) + "/v1/sign"]);
+    const reported: OperatorFailure[] = [];
+    const attestation = await requestAttestation({
+      operators: urls,
+      holder,
+      presentation: presentationFor(generated, holder),
+      timestamp: NOW,
+      fetch,
+      timeoutMs: 200,
+      onFailure: (failure) => reported.push(failure)
+    });
+
+    expect(reported).toEqual([{ url: url(2), stage: "sign", reason: "TIMEOUT" }]);
+    expect(signers(attestation)).toEqual([1, 3]);
+  });
+
+  it("gives up with every timed out operator when too few answer", async () => {
+    const holder = createHolder();
+    const { fetch } = recordingFetch([], [], [url(1) + "/v1/info", url(2) + "/v1/info"]);
+    const error = await clientError(
+      requestAttestation({
+        operators: urls,
+        holder,
+        presentation: presentationFor(generated, holder),
+        timestamp: NOW,
+        fetch,
+        timeoutMs: 200
+      })
+    );
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.failures).toEqual([
+      { url: url(1), stage: "info", reason: "TIMEOUT" },
+      { url: url(2), stage: "info", reason: "TIMEOUT" }
     ]);
   });
 

@@ -85,6 +85,8 @@ export interface FetchOperatorSetOptions {
   readonly operators: readonly string[];
   /** The HTTP client. Defaults to the global fetch. */
   readonly fetch?: Fetch;
+  /** How long, in milliseconds, each call to an operator may take. Defaults to 15 seconds. */
+  readonly timeoutMs?: number;
 }
 
 /** Options of {@link requestAttestation}. */
@@ -131,7 +133,7 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
  * stops the flow, since the client cannot tell which side is right. Use it before the wallet request, to
  * learn the deployment identifier the presentation nonce needs.
  *
- * @param options The operator addresses and the HTTP client.
+ * @param options The operator addresses, the HTTP client and the call timeout.
  * @returns The shared deployment and the operators that reported it.
  * @throws {ClientError} DEPLOYMENT_MISMATCH if operators disagree, NOT_ENOUGH_OPERATORS if fewer than t answer.
  */
@@ -141,7 +143,10 @@ export async function fetchOperatorSet(options: FetchOperatorSetOptions): Promis
   const answers = await Promise.all(
     options.operators.map(async (url) => {
       try {
-        return { url, info: parseInfo(await callOperator(fetch, url, "/v1/info")) };
+        return {
+          url,
+          info: parseInfo(await callOperator(fetch, url, "/v1/info", undefined, undefined, options.timeoutMs))
+        };
       } catch (error) {
         return { url, failure: failureOf(url, "info", error) };
       }
@@ -256,7 +261,9 @@ class AttestationRun {
     const results = await Promise.all(
       asked.map(async (endpoint) => {
         try {
-          const partial = parseShare(await callOperator(this.fetch, endpoint.url, "/v1/share", this.body));
+          const partial = parseShare(
+            await callOperator(this.fetch, endpoint.url, "/v1/share", this.body, undefined, this.request.timeoutMs)
+          );
           const publicShare = this.set.deployment.operators[endpoint.index - 1]?.publicShare;
 
           if (partial.index !== endpoint.index || publicShare === undefined) {
@@ -344,7 +351,14 @@ class AttestationRun {
 
         try {
           const answer = parseSign(
-            await callOperator(this.fetch, endpoint.url, "/v1/sign", { ...this.body, partials })
+            await callOperator(
+              this.fetch,
+              endpoint.url,
+              "/v1/sign",
+              { ...this.body, partials },
+              undefined,
+              this.request.timeoutMs
+            )
           );
 
           return { index: endpoint.index, signature: this.checkSignature(endpoint, answer, seed) };
@@ -422,7 +436,11 @@ class AttestationRun {
  */
 export async function requestAttestation(request: AttestationRequest): Promise<Attestation> {
   const fetch = request.fetch ?? globalThis.fetch.bind(globalThis);
-  const set = await fetchOperatorSet({ operators: request.operators, fetch });
+  const set = await fetchOperatorSet({
+    operators: request.operators,
+    fetch,
+    ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs })
+  });
 
   for (const failure of set.failures) {
     request.onFailure?.(failure);

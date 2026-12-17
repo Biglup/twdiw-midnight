@@ -21,6 +21,7 @@
 /** Why an operator was skipped while obtaining an attestation. */
 export type OperatorFailureReason =
   | "UNREACHABLE"
+  | "TIMEOUT"
   | "INVALID_ANSWER"
   | "REFUSED"
   | "DEPLOYMENT_MISMATCH"

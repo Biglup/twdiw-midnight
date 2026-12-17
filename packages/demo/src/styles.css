@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, "Noto Sans TC", "PingFang TC", sans-serif;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 4rem;
+}
+
+header {
+  margin-bottom: 1.5rem;
+}
+
+.step,
+.learned {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 0.5rem;
+  margin-bottom: 1rem;
+  padding: 0.5rem 1rem 1rem;
+}
+
+.step.active {
+  border-color: currentColor;
+}
+
+.help {
+  margin-top: 0;
+  opacity: 0.75;
+}
+
+button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  margin-right: 0.5rem;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+.qr {
+  display: block;
+  background: #fff;
+  margin: 0.5rem 0;
+}
+
+dt {
+  font-weight: 600;
+  margin-top: 0.75rem;
+}
+
+dd {
+  margin: 0;
+}
+
+[role="alert"] {
+  color: #b00020;
+}

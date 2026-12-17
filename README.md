@@ -12,7 +12,7 @@ The first supported credential is the mobile phone number card (門號電子卡)
 
 The deployer chooses how many attesters there are and how many must agree. No single attester can create fake attestations or allow a number to be used twice.
 
-See [DESIGN.md](DESIGN.md) for the full design and threat model, and [RESEARCH.md](RESEARCH.md) for the background on Midnight and the alternatives considered.
+See [docs/demo.md](docs/demo.md) for the pre-sale demo page, [DESIGN.md](DESIGN.md) for the full design and threat model, and [RESEARCH.md](RESEARCH.md) for the background on Midnight and the alternatives considered.
 
 ## Development
 

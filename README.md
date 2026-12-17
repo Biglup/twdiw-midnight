@@ -14,6 +14,19 @@ The deployer chooses how many attesters there are and how many must agree. No si
 
 See [DESIGN.md](DESIGN.md) for the full design and threat model, and [RESEARCH.md](RESEARCH.md) for the background on Midnight and the alternatives considered.
 
+## Development
+
+The repository is an npm workspaces monorepo with its packages under `packages/`. It needs Node 22 (see `.nvmrc`).
+
+```sh
+npm ci
+npm test
+npm run lint
+npm run typecheck
+```
+
+`npm run build` compiles every package and `npm run format` applies the code style.
+
 ## Status
 
 Under development. Not audited. Do not use in production.

@@ -1,0 +1,32 @@
+{
+  "name": "@biglup/twdiw-midnight",
+  "version": "0.1.0",
+  "description": "Prove on Midnight that you hold a valid Taiwan Digital Identity Wallet credential, once per app, without revealing who you are.",
+  "license": "Apache-2.0",
+  "author": "Biglup Labs",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm test --workspaces --if-present",
+    "lint": "eslint . && prettier --check \"**/*.{js,ts,json}\"",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "format": "prettier --write \"**/*.{js,ts,json}\""
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
+  }
+}

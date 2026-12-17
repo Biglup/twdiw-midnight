@@ -142,26 +142,33 @@ function decoded<T>(decode: () => T): T {
 }
 
 /**
- * Calls an operator and reads its JSON answer.
+ * Calls an operator, or the presentation relay, and reads its JSON answer.
  *
  * @param fetch The HTTP client.
- * @param url The base address of the operator.
+ * @param url The base address of the service.
  * @param path The path of the route.
  * @param body The JSON body of a POST, or undefined for a GET.
+ * @param signal Aborts the call.
  * @returns The parsed answer of a successful call.
- * @throws {OperatorFault} UNREACHABLE, INVALID_ANSWER or REFUSED with the operator's error code.
+ * @throws {OperatorFault} UNREACHABLE, INVALID_ANSWER or REFUSED with the service's error code.
  */
-export async function callOperator(fetch: Fetch, url: string, path: string, body?: unknown): Promise<unknown> {
+export async function callOperator(
+  fetch: Fetch,
+  url: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal
+): Promise<unknown> {
   let response: Response;
   let answer: unknown;
 
   try {
-    response = await fetch(
-      url.replace(/\/+$/, "") + path,
-      body === undefined
+    response = await fetch(url.replace(/\/+$/, "") + path, {
+      ...(body === undefined
         ? { method: "GET" }
-        : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
-    );
+        : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      ...(signal === undefined ? {} : { signal })
+    });
   } catch {
     throw new OperatorFault("UNREACHABLE");
   }

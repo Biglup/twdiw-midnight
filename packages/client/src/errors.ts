@@ -52,7 +52,11 @@ export type ClientErrorCode =
   | "PHONE_NUMBER_UNREADABLE"
   | "ATTESTATION_EXPIRED"
   | "INVALID_ATTESTATION"
-  | "STORAGE_UNAVAILABLE";
+  | "STORAGE_UNAVAILABLE"
+  | "RELAY_FAILED"
+  | "PRESENTATION_EXPIRED"
+  | "PRESENTATION_TIMEOUT"
+  | "PRESENTATION_ABORTED";
 
 /**
  * An error of the holder client. Its message is made of fixed text, never of a phone number or a

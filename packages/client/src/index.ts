@@ -23,6 +23,7 @@ export * from "./attestation.js";
 export * from "./errors.js";
 export * from "./holder.js";
 export * from "./presentation.js";
+export * from "./presentation-relay.js";
 export * from "./prove.js";
 export * from "./store.js";
 export * from "./witnesses.js";

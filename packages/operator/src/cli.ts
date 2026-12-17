@@ -24,6 +24,16 @@ import { parseArgs } from "node:util";
 import { CONFIG_PATH_VARIABLE, type Environment, loadOperatorConfig } from "./config.js";
 import { DEALER_WARNING, generateDeployment, writeDeployment } from "./keygen.js";
 import { Operator } from "./operator.js";
+import { Relay } from "./relay.js";
+import {
+  clientIdOf,
+  generateRelayKey,
+  loadRelayConfig,
+  parseRelaySigningKey,
+  RELAY_CONFIG_PATH_VARIABLE,
+  writeRelayKey
+} from "./relay-config.js";
+import { startRelayServer } from "./relay-server.js";
 import { type Logger, type RunningServer, startOperatorServer } from "./server.js";
 
 /** The credential type keygen writes when none is given. */
@@ -44,8 +54,12 @@ export const USAGE = `Usage:
       --audience <client id> --status-keys <https url> [--credential-type <name>] [--phone-claim <name>]
       [--lifetime <seconds>] [--clock-skew <seconds>] [--base-port <port>] [--deployment-id <hex>]
   twdiw-midnight-operator start [--config <path>]
+  twdiw-midnight-operator relay-key --out <path>
+  twdiw-midnight-operator relay [--config <path>]
 
-start reads the configuration from --config or from the file named by ${CONFIG_PATH_VARIABLE}.`;
+start reads the configuration from --config or from the file named by ${CONFIG_PATH_VARIABLE}.
+relay-key writes a new relay signing key and prints its client_id, the audience to give keygen.
+relay reads the relay configuration from --config or from the file named by ${RELAY_CONFIG_PATH_VARIABLE}.`;
 
 /** Where the command line writes and what it reads from its environment. */
 export interface CliContext {
@@ -164,11 +178,46 @@ async function start(args: readonly string[], context: CliContext): Promise<Runn
 }
 
 /**
+ * Runs relay-key: writes a new relay signing key to a file readable by the owner only and prints its
+ * client_id. The key itself is never printed.
+ *
+ * @param args The arguments after the command name.
+ * @param context Where to write.
+ */
+async function relayKey(args: readonly string[], context: CliContext): Promise<void> {
+  const { values } = parseArgs({ args: [...args], strict: true, options: { out: { type: "string" } } });
+  const key = generateRelayKey();
+
+  await writeRelayKey(required(values, "out"), key);
+  context.stdout(clientIdOf(parseRelaySigningKey(key)) + "\n");
+}
+
+/**
+ * Runs relay: loads and validates the relay configuration and starts the relay.
+ *
+ * @param args The arguments after the command name.
+ * @param context The environment and the logger.
+ * @returns The running relay.
+ */
+async function relay(args: readonly string[], context: CliContext): Promise<RunningServer> {
+  const { values } = parseArgs({ args: [...args], strict: true, options: { config: { type: "string" } } });
+  const path = values.config ?? context.env[RELAY_CONFIG_PATH_VARIABLE];
+
+  if (path === undefined) {
+    throw new Error(`--config or ${RELAY_CONFIG_PATH_VARIABLE} is required`);
+  }
+
+  const running = await Relay.create(await loadRelayConfig(path, context.env));
+
+  return startRelayServer(running, context.log === undefined ? {} : { log: context.log });
+}
+
+/**
  * Runs the command line.
  *
  * @param argv The arguments, without the program name.
  * @param context Where to write and the environment.
- * @returns The running service for start, undefined for keygen.
+ * @returns The running service for start and relay, undefined for keygen and relay-key.
  * @throws {Error} If the command or an option is invalid.
  */
 export async function runCli(argv: readonly string[], context: CliContext): Promise<RunningServer | undefined> {
@@ -181,6 +230,12 @@ export async function runCli(argv: readonly string[], context: CliContext): Prom
       return undefined;
     case "start":
       return start(args, context);
+    case "relay-key":
+      await relayKey(args, context);
+
+      return undefined;
+    case "relay":
+      return relay(args, context);
     default:
       throw new Error(USAGE);
   }

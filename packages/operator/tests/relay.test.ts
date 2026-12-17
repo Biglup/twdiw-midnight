@@ -1,0 +1,454 @@
+/**
+ * \file relay.test.ts
+ *
+ * \author angel.castillo
+ *
+ * Copyright 2026 Biglup Labs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { bytesToHex, generateHolderSecret, holderCommitment, presentationNonce } from "@biglup/twdiw-midnight-core";
+import { createTestKey, DEFAULT_PHONE_CLAIM, didFromJwk } from "@biglup/twdiw-midnight-fixtures";
+import { createPublicKey, verify } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MAX_RELAY_SESSIONS, OperatorError, type RunningServer, startRelayServer } from "../src/index.js";
+import {
+  call,
+  jwtPayload,
+  localAddress,
+  NOW,
+  RELAY_LIFETIME_SECONDS,
+  RELAY_PUBLIC_URL,
+  simulateWallet,
+  startOperators,
+  startTestRelay,
+  StatusFixtures,
+  type TestRelay
+} from "./harness.js";
+
+const PHONE_NUMBER = "0987654321";
+
+/** A holder of the tests: a commitment and the body that opens a session for it. */
+interface SessionHolder {
+  /** The holder commitment. */
+  readonly commitment: Uint8Array;
+  /** The body of POST /v1/sessions. */
+  readonly body: { holderCommitment: string; timestamp: number };
+}
+
+/**
+ * Creates a holder with a fresh commitment.
+ *
+ * @returns The holder.
+ */
+function newHolder(): SessionHolder {
+  const commitment = holderCommitment(generateHolderSecret());
+
+  return { commitment, body: { holderCommitment: bytesToHex(commitment), timestamp: NOW } };
+}
+
+/**
+ * Opens a session and returns its answer, failing the test if the relay refuses.
+ *
+ * @param server The relay service.
+ * @param holder The holder.
+ * @returns The session identifier and the wallet link.
+ */
+async function openSession(server: RunningServer, holder: SessionHolder): Promise<{ sessionId: string; link: string }> {
+  const answer = await call(server, "/v1/sessions", holder.body);
+
+  if (answer.status !== 200) {
+    throw new Error(`Session refused with ${String(answer.body["error"])}`);
+  }
+
+  return { sessionId: String(answer.body["sessionId"]), link: String(answer.body["link"]) };
+}
+
+/**
+ * Posts a form to the response address of the relay.
+ *
+ * @param server The relay service.
+ * @param form The form fields.
+ * @param type The content type.
+ * @returns The HTTP status and the parsed answer.
+ */
+async function postForm(
+  server: RunningServer,
+  form: Record<string, string>,
+  type = "application/x-www-form-urlencoded"
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(server.url + "/v1/responses", {
+    method: "POST",
+    headers: { "content-type": type },
+    body: new URLSearchParams(form).toString()
+  });
+
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+describe("presentation relay", () => {
+  let relay: TestRelay;
+
+  beforeEach(async () => {
+    relay = await startTestRelay();
+  });
+
+  afterEach(async () => {
+    await relay.server.close();
+  });
+
+  it("answers a session with a signed request for the phone number card only, bound to the holder's nonce", async () => {
+    const holder = newHolder();
+    const answer = await call(relay.server, "/v1/sessions", holder.body);
+    const requestUri = String(answer.body["requestUri"]);
+
+    expect(answer.status).toBe(200);
+    expect(answer.body["expiresAt"]).toBe(NOW + RELAY_LIFETIME_SECONDS);
+    expect(String(answer.body["sessionId"])).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(requestUri.startsWith(RELAY_PUBLIC_URL + "/v1/requests/")).toBe(true);
+    expect(answer.body["link"]).toBe(
+      "modadigitalwallet://authorize?client_id=" +
+        encodeURIComponent(relay.clientId) +
+        "&request_uri=" +
+        encodeURIComponent(requestUri)
+    );
+
+    const response = await fetch(localAddress(relay.server, requestUri));
+    const requestObject = await response.text();
+    const [header = "", payload = "", signature = ""] = requestObject.split(".");
+    const request = jwtPayload(requestObject);
+    const publicKey = createPublicKey({
+      key: { kty: "EC", crv: "P-256", x: relay.key.x, y: relay.key.y },
+      format: "jwk"
+    });
+
+    expect(response.headers.get("content-type")).toBe("application/oauth-authz-req+jwt");
+    expect(JSON.parse(Buffer.from(header, "base64url").toString("utf8"))).toEqual({
+      alg: "ES256",
+      typ: "oauth-authz-req+jwt",
+      kid: `${relay.clientId}#${relay.clientId.slice("did:key:".length)}`
+    });
+    expect(
+      verify(
+        "sha256",
+        Buffer.from(`${header}.${payload}`, "ascii"),
+        { key: publicKey, dsaEncoding: "ieee-p1363" },
+        Buffer.from(signature, "base64url")
+      )
+    ).toBe(true);
+    expect(relay.clientId).toBe(didFromJwk({ kty: "EC", crv: "P-256", x: relay.key.x, y: relay.key.y }));
+    expect(request).toMatchObject({
+      response_type: "vp_token",
+      response_mode: "direct_post",
+      client_id: relay.deployment.deployment.audience,
+      response_uri: RELAY_PUBLIC_URL + "/v1/responses",
+      nonce: presentationNonce(holder.commitment, relay.deployment.deployment.deploymentId, BigInt(NOW)),
+      state: requestUri.slice((RELAY_PUBLIC_URL + "/v1/requests/").length),
+      client_metadata: { vp_formats: { jwt_vc: { alg: ["ES256"] }, jwt_vp: { alg: ["ES256"] } } },
+      iss: relay.clientId,
+      aud: relay.clientId,
+      exp: NOW + RELAY_LIFETIME_SECONDS
+    });
+    expect(request["presentation_definition"]).toMatchObject({
+      id: "MobilePhoneNumberCard",
+      input_descriptors: [
+        {
+          id: "MobilePhoneNumberCard_1",
+          constraints: {
+            fields: [
+              { filter: { contains: { const: "MobilePhoneNumberCard" }, type: "array" }, path: ["$.type"] },
+              { path: [`$.credentialSubject.${DEFAULT_PHONE_CLAIM}`] }
+            ],
+            limit_disclosure: "required"
+          }
+        }
+      ]
+    });
+  });
+
+  it("returns a presentation the wallet posts to the holder once, then deletes it", async () => {
+    const session = await openSession(relay.server, newHolder());
+    const pending = await call(relay.server, "/v1/sessions/" + session.sessionId);
+
+    expect(pending.body).toEqual({ status: "pending", expiresAt: NOW + RELAY_LIFETIME_SECONDS });
+
+    const wallet = await simulateWallet(relay.server, session.link);
+
+    expect(wallet.status).toBe(200);
+    expect(wallet.body).toEqual({ code: 0, message: "success" });
+
+    const received = await call(relay.server, "/v1/sessions/" + session.sessionId);
+    const again = await call(relay.server, "/v1/sessions/" + session.sessionId);
+
+    expect(received.body).toEqual({ status: "received", presentation: wallet.presentation });
+    expect(again.status).toBe(404);
+    expect(again.body["error"]).toBe("SESSION_NOT_FOUND");
+    expect(relay.relay.size).toBe(0);
+    expect(
+      (await fetch(localAddress(relay.server, new URL(session.link).searchParams.get("request_uri") ?? ""))).status
+    ).toBe(404);
+  });
+
+  it("hands over a presentation the operators accept for the holder commitment", async () => {
+    const holder = newHolder();
+    const operators = await startOperators(relay.deployment.configs, new StatusFixtures());
+
+    try {
+      const session = await openSession(relay.server, holder);
+
+      await simulateWallet(relay.server, session.link);
+
+      const received = await call(relay.server, "/v1/sessions/" + session.sessionId);
+      const [operator] = operators.servers;
+
+      if (operator === undefined) {
+        throw new Error("No operator");
+      }
+
+      const share = await call(operator, "/v1/share", { ...holder.body, presentation: received.body["presentation"] });
+
+      expect(share.status).toBe(200);
+      expect(share.body["index"]).toBe(1);
+    } finally {
+      await operators.close();
+    }
+  });
+
+  it("refuses a second answer for a session the wallet answered", async () => {
+    const session = await openSession(relay.server, newHolder());
+
+    await simulateWallet(relay.server, session.link);
+
+    const requestUri = new URL(session.link).searchParams.get("request_uri") ?? "";
+    const refetch = await fetch(localAddress(relay.server, requestUri));
+    const repost = await postForm(relay.server, {
+      state: requestUri.slice((RELAY_PUBLIC_URL + "/v1/requests/").length),
+      vp_token: "a.b.c",
+      presentation_submission: "{}"
+    });
+
+    expect(refetch.status).toBe(409);
+    expect(repost).toMatchObject({ status: 409, body: { error: "SESSION_ANSWERED" } });
+  });
+
+  it("refuses a presentation for another nonce or audience and keeps the session open", async () => {
+    const session = await openSession(relay.server, newHolder());
+    const otherNonce = await simulateWallet(relay.server, session.link, { nonce: "another-nonce" });
+    const otherAudience = await simulateWallet(relay.server, session.link, { audience: "https://other.example" });
+    const valid = await simulateWallet(relay.server, session.link);
+
+    expect(otherNonce).toMatchObject({ status: 422, body: { error: "INVALID_PRESENTATION" } });
+    expect(otherAudience).toMatchObject({ status: 422, body: { error: "INVALID_PRESENTATION" } });
+    expect(valid.status).toBe(200);
+  });
+
+  it("refuses a presentation from an issuer the deployment does not accept and keeps the session open", async () => {
+    const session = await openSession(relay.server, newHolder());
+    const untrusted = await simulateWallet(relay.server, session.link, {
+      credential: { issuerKey: createTestKey("other issuer") }
+    });
+    const pending = await call(relay.server, "/v1/sessions/" + session.sessionId);
+    const valid = await simulateWallet(relay.server, session.link);
+
+    expect(untrusted).toMatchObject({ status: 422, body: { error: "INVALID_PRESENTATION", reason: "issuer" } });
+    expect(pending.body["status"]).toBe("pending");
+    expect(valid.status).toBe(200);
+  });
+
+  it("forgets sessions after their lifetime, answered or not", async () => {
+    const waiting = await openSession(relay.server, newHolder());
+    const answered = await openSession(relay.server, newHolder());
+
+    await simulateWallet(relay.server, answered.link);
+    relay.clock.now += RELAY_LIFETIME_SECONDS - 1;
+
+    expect((await call(relay.server, "/v1/sessions/" + waiting.sessionId)).body["status"]).toBe("pending");
+
+    relay.clock.now += 1;
+
+    expect((await call(relay.server, "/v1/sessions/" + waiting.sessionId)).status).toBe(404);
+    expect((await call(relay.server, "/v1/sessions/" + answered.sessionId)).status).toBe(404);
+    expect(relay.relay.size).toBe(0);
+
+    relay.clock.now = NOW;
+
+    const wallet = await fetch(localAddress(relay.server, new URL(waiting.link).searchParams.get("request_uri") ?? ""));
+
+    expect(wallet.status).toBe(404);
+  });
+
+  it("refuses a request time outside the clock skew", async () => {
+    const holder = newHolder();
+    const answer = await call(relay.server, "/v1/sessions", { ...holder.body, timestamp: NOW - 3600 });
+
+    expect(answer.status).toBe(422);
+    expect(answer.body["error"]).toBe("STALE_TIMESTAMP");
+  });
+
+  it("refuses new sessions while it holds the most it can", () => {
+    const holder = newHolder();
+
+    for (let count = 0; count < MAX_RELAY_SESSIONS; count += 1) {
+      relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW });
+    }
+
+    expect(() => relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW })).toThrow(
+      new OperatorError("SESSION_LIMIT")
+    );
+
+    relay.clock.now += RELAY_LIFETIME_SECONDS;
+
+    expect(relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW }).sessionId).toHaveLength(43);
+  });
+
+  describe("refuses malformed requests", () => {
+    it("with a missing member or a malformed commitment", async () => {
+      const missing = await call(relay.server, "/v1/sessions", { timestamp: NOW });
+      const short = await call(relay.server, "/v1/sessions", { holderCommitment: "00", timestamp: NOW });
+
+      expect(missing.body).toMatchObject({ error: "INVALID_REQUEST", reason: "holderCommitment" });
+      expect(short.body).toMatchObject({ error: "INVALID_REQUEST", reason: "holderCommitment" });
+    });
+
+    it("with a form that lacks a field or repeats one", async () => {
+      const lacking = await postForm(relay.server, { state: "state", vp_token: "a.b.c" });
+      const body = "state=a&state=b&vp_token=a.b.c&presentation_submission=%7B%7D";
+      const repeated = await fetch(relay.server.url + "/v1/responses", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body
+      });
+
+      expect(lacking).toMatchObject({ status: 400, body: { error: "INVALID_REQUEST", reason: "form" } });
+      expect(repeated.status).toBe(400);
+    });
+
+    it("with a form for an unknown state or of another media type", async () => {
+      const form = { state: "unknown", vp_token: "a.b.c", presentation_submission: "{}" };
+
+      expect(await postForm(relay.server, form)).toMatchObject({ status: 404, body: { error: "SESSION_NOT_FOUND" } });
+      expect((await postForm(relay.server, form, "text/plain")).status).toBe(415);
+    });
+
+    it("with a presentation that is too large", async () => {
+      const form = { state: "state", vp_token: "a".repeat(100 * 1024), presentation_submission: "{}" };
+
+      expect((await postForm(relay.server, form)).status).toBe(413);
+    });
+
+    it("to an unknown path or with the wrong method", async () => {
+      const missing = await call(relay.server, "/v1/sessions/a/b");
+      const wrongMethod = await fetch(relay.server.url + "/v1/responses");
+
+      expect(missing.status).toBe(404);
+      expect(missing.body["error"]).toBe("NOT_FOUND");
+      expect(wrongMethod.status).toBe(405);
+      expect(wrongMethod.headers.get("allow")).toBe("POST");
+    });
+  });
+});
+
+describe("relay logs", () => {
+  const written: string[] = [];
+
+  beforeEach(() => {
+    written.length = 0;
+
+    for (const stream of [process.stdout, process.stderr]) {
+      vi.spyOn(stream, "write").mockImplementation((chunk: unknown) => {
+        written.push(String(chunk));
+
+        return true;
+      });
+    }
+
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        written.push(args.map(String).join(" "));
+      });
+    }
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("hold route patterns and result codes only, never a presentation, a session or a phone number", async () => {
+    const relay = await startTestRelay();
+    const holder = newHolder();
+    const secrets: string[] = [PHONE_NUMBER, PHONE_NUMBER.slice(1)];
+
+    try {
+      const session = await openSession(relay.server, holder);
+      const refused = await simulateWallet(relay.server, session.link, {
+        nonce: "another-nonce",
+        credential: { phoneNumber: PHONE_NUMBER }
+      });
+      const wallet = await simulateWallet(relay.server, session.link, { credential: { phoneNumber: PHONE_NUMBER } });
+      const request = jwtPayload(wallet.requestObject);
+
+      await call(relay.server, "/v1/sessions/" + session.sessionId);
+      await call(relay.server, "/v1/sessions/" + session.sessionId);
+
+      for (const presentation of [refused.presentation, wallet.presentation]) {
+        secrets.push(presentation, ...presentation.split(/[.~]/).filter((piece) => piece.length >= 16));
+      }
+
+      secrets.push(session.sessionId, String(request["state"]), String(request["nonce"]), holder.body.holderCommitment);
+    } finally {
+      await relay.server.close();
+    }
+
+    const text = written.join("\n") + JSON.stringify(relay.logs);
+
+    expect(relay.logs.flatMap((entry) => (entry.event === "request" ? [[entry.route, entry.code]] : []))).toEqual([
+      ["/v1/sessions", "OK"],
+      ["/v1/requests/:state", "OK"],
+      ["/v1/responses", "INVALID_PRESENTATION"],
+      ["/v1/requests/:state", "OK"],
+      ["/v1/responses", "OK"],
+      ["/v1/sessions/:id", "OK"],
+      ["/v1/sessions/:id", "SESSION_NOT_FOUND"]
+    ]);
+
+    for (const secret of secrets) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it("are written as JSON lines on standard output by default", async () => {
+    const relay = await startTestRelay();
+    const server = await startRelayServer(relay.relay, { port: 0 });
+
+    try {
+      await call(server, "/v1/sessions", newHolder().body);
+    } finally {
+      await server.close();
+      await relay.server.close();
+    }
+
+    const entries = written
+      .join("")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    expect(entries.map((entry) => [entry["event"], entry["route"], entry["code"]])).toEqual([
+      ["relay-listening", undefined, undefined],
+      ["request", "/v1/sessions", "OK"]
+    ]);
+    expect(entries[0]?.["clientId"]).toBe(relay.clientId);
+  });
+});

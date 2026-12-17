@@ -53,6 +53,14 @@ export type LogEntry =
       readonly index: number;
       /** The address the service listens on. */
       readonly url: string;
+    }
+  | {
+      /** The presentation relay started listening. */
+      readonly event: "relay-listening";
+      /** The client_id wallets see, the did:key of the relay signing key. */
+      readonly clientId: string;
+      /** The address the relay listens on. */
+      readonly url: string;
     };
 
 /** Receives the log lines of the service. */
@@ -93,16 +101,17 @@ export function logToStdout(entry: LogEntry): void {
 }
 
 /**
- * Reads a JSON request body, up to {@link MAX_BODY_BYTES}.
+ * Reads a request body of a media type, up to {@link MAX_BODY_BYTES}.
  *
  * @param request The request.
- * @returns The parsed body.
- * @throws {OperatorError} If the body is not JSON, too long or of another media type.
+ * @param mediaType The only media type accepted, in lower case.
+ * @returns The body as UTF-8 text.
+ * @throws {OperatorError} If the body is too long or of another media type.
  */
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+export async function readBody(request: IncomingMessage, mediaType: string): Promise<string> {
   const type = request.headers["content-type"] ?? "";
 
-  if (type.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+  if (type.split(";")[0]?.trim().toLowerCase() !== mediaType) {
     request.resume();
     throw new OperatorError("UNSUPPORTED_MEDIA_TYPE");
   }
@@ -128,6 +137,19 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
     throw new OperatorError("PAYLOAD_TOO_LARGE");
   }
 
+  return text;
+}
+
+/**
+ * Reads a JSON request body, up to {@link MAX_BODY_BYTES}.
+ *
+ * @param request The request.
+ * @returns The parsed body.
+ * @throws {OperatorError} If the body is not JSON, too long or of another media type.
+ */
+export async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const text = await readBody(request, "application/json");
+
   try {
     return JSON.parse(text);
   } catch {
@@ -144,7 +166,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
  * @param body The JSON body.
  * @param headers Extra headers.
  */
-function sendJson(
+export function sendJson(
   response: ServerResponse,
   status: number,
   requestId: string,
@@ -228,35 +250,26 @@ export function createOperatorServer(operator: Operator, log: Logger = logToStdo
 }
 
 /**
- * Starts the HTTP service of an operator on the address and port of its configuration, or on those given.
+ * Makes a server listen on an address and port.
  *
- * @param operator The operator.
- * @param options The logger and an address and port that replace the configured ones. Port 0 picks a free one.
+ * @param server The server, not yet listening.
+ * @param host The address to listen on.
+ * @param port The port. Port 0 picks a free one.
  * @returns The running service.
  */
-export async function startOperatorServer(
-  operator: Operator,
-  options: { readonly log?: Logger; readonly host?: string; readonly port?: number } = {}
-): Promise<RunningServer> {
-  const log = options.log ?? logToStdout;
-  const server = createOperatorServer(operator, log);
-  const host = options.host ?? operator.config.host;
-
+export async function listen(server: Server, host: string, port: number): Promise<RunningServer> {
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(options.port ?? operator.config.port, host, () => {
+    server.listen(port, host, () => {
       server.off("error", reject);
       resolve();
     });
   });
 
-  const { port } = server.address() as AddressInfo;
-  const url = `http://${host.includes(":") ? `[${host}]` : host}:${String(port)}`;
-
-  log({ event: "listening", index: operator.config.index, url });
+  const address = server.address() as AddressInfo;
 
   return {
-    url,
+    url: `http://${host.includes(":") ? `[${host}]` : host}:${String(address.port)}`,
     server,
     close: () =>
       new Promise<void>((resolve, reject) => {
@@ -270,4 +283,27 @@ export async function startOperatorServer(
         server.closeIdleConnections();
       })
   };
+}
+
+/**
+ * Starts the HTTP service of an operator on the address and port of its configuration, or on those given.
+ *
+ * @param operator The operator.
+ * @param options The logger and an address and port that replace the configured ones. Port 0 picks a free one.
+ * @returns The running service.
+ */
+export async function startOperatorServer(
+  operator: Operator,
+  options: { readonly log?: Logger; readonly host?: string; readonly port?: number } = {}
+): Promise<RunningServer> {
+  const log = options.log ?? logToStdout;
+  const running = await listen(
+    createOperatorServer(operator, log),
+    options.host ?? operator.config.host,
+    options.port ?? operator.config.port
+  );
+
+  log({ event: "listening", index: operator.config.index, url: running.url });
+
+  return running;
 }

@@ -18,8 +18,8 @@
  * limitations under the License.
  */
 
-import { normalizePhoneNumber, presentationNonce } from "@biglup/twdiw-midnight-core";
-import { type PresentationResult, verifyPresentation } from "@biglup/twdiw-verify";
+import { type Deployment, normalizePhoneNumber, presentationNonce } from "@biglup/twdiw-midnight-core";
+import { type Credential, type PresentationResult, verifyPresentation } from "@biglup/twdiw-verify";
 
 import type { OperatorConfig } from "./config.js";
 import { OperatorError } from "./errors.js";
@@ -36,6 +36,17 @@ export interface PresentationRequest {
   readonly holderCommitment: Uint8Array;
   /** The time of the request in seconds since the Unix epoch, also bound into the nonce. */
   readonly timestamp: number;
+}
+
+/**
+ * Tells whether a credential comes from one of the deployment's accepted issuers.
+ *
+ * @param credential The verified credential.
+ * @param deployment The deployment.
+ * @returns True if the issuer of the credential is accepted.
+ */
+export function isAcceptedIssuer(credential: Credential, deployment: Deployment): boolean {
+  return deployment.acceptedIssuers.includes(credential.issuer);
 }
 
 /**
@@ -102,7 +113,7 @@ export async function verifyPhoneNumberCard(
     throw new OperatorError("CREDENTIAL_COUNT");
   }
 
-  if (!deployment.acceptedIssuers.includes(credential.issuer)) {
+  if (!isAcceptedIssuer(credential, deployment)) {
     throw new OperatorError("ISSUER_NOT_ACCEPTED");
   }
 

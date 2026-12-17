@@ -22,6 +22,7 @@ import { credentialTypeId, MAX_OPERATORS, operatorSlots, proofTimeBound } from "
 import {
   bytesToHex,
   decodeSignature,
+  deploymentToJson,
   generateHolderSecret,
   holderCommitment,
   presentationNonce
@@ -41,14 +42,21 @@ import {
 
 import { TwdiwMidnightSimulator } from "../../contract/tests/twdiw-midnight.simulator.js";
 import {
+  clientIdOf,
   type GeneratedDeployment,
   generateDeployment,
+  generateRelayKey,
   type LogEntry,
   Operator,
   type OperatorConfig,
+  parseRelayConfig,
+  parseRelaySigningKey,
+  Relay,
+  type RelaySigningJwk,
   type RunningServer,
   type SignResponse,
   startOperatorServer,
+  startRelayServer,
   type StatusFetcher
 } from "../src/index.js";
 
@@ -72,14 +80,15 @@ export const APP_CONTEXT = new TextEncoder().encode("faucet-2027-week-12".padEnd
  *
  * @param count The number of operators n.
  * @param threshold The threshold t.
+ * @param audience The audience of the deployment.
  * @returns The deployment and the operator configurations.
  */
-export function testDeployment(count: number, threshold: number): GeneratedDeployment {
+export function testDeployment(count: number, threshold: number, audience: string = AUDIENCE): GeneratedDeployment {
   return generateDeployment({
     count,
     threshold,
     acceptedIssuers: [TEST_ISSUER_KEY.did],
-    audience: AUDIENCE,
+    audience,
     statusListKeys: STATUS_KEYS_URL,
     credentialType: DEFAULT_CREDENTIAL_TYPE,
     phoneClaim: DEFAULT_PHONE_CLAIM,
@@ -349,4 +358,144 @@ export async function proveWithContract(
   const { output } = await simulator.prove(APP_CONTEXT, proofTimeBound(BigInt(NOW)), NOW);
 
   return output.nullifier;
+}
+
+/** The address wallets reach the test relay at. Tests send its requests to the local service instead. */
+export const RELAY_PUBLIC_URL = "https://relay.example";
+
+/** The session lifetime of the test relay, in seconds. */
+export const RELAY_LIFETIME_SECONDS = 120;
+
+/** A relay running in this process with a clock the test moves. */
+export interface TestRelay {
+  /** The signing key of the relay, generated for the test. */
+  readonly key: RelaySigningJwk;
+  /** The client_id of the relay, which is the deployment audience. */
+  readonly clientId: string;
+  /** The deployment whose audience is the relay. */
+  readonly deployment: GeneratedDeployment;
+  /** The relay. */
+  readonly relay: Relay;
+  /** The HTTP service of the relay. */
+  readonly server: RunningServer;
+  /** The log lines of the relay. */
+  readonly logs: LogEntry[];
+  /** The time the relay reads, in seconds since the Unix epoch. Starts at {@link NOW}. */
+  readonly clock: { now: number };
+}
+
+/**
+ * Starts a relay on a free local port, for a new deployment whose audience is the relay's client_id.
+ *
+ * @param count The number of operators n.
+ * @param threshold The threshold t.
+ * @returns The relay.
+ */
+export async function startTestRelay(count = 1, threshold = 1): Promise<TestRelay> {
+  const key = generateRelayKey();
+  const clientId = clientIdOf(parseRelaySigningKey(key));
+  const deployment = testDeployment(count, threshold, clientId);
+  const clock = { now: NOW };
+  const logs: LogEntry[] = [];
+  const config = parseRelayConfig({
+    signingKey: key,
+    publicUrl: RELAY_PUBLIC_URL,
+    sessionLifetimeSeconds: RELAY_LIFETIME_SECONDS,
+    deployment: deploymentToJson(deployment.deployment)
+  });
+  const relay = await Relay.create(config, { now: () => clock.now });
+  const server = await startRelayServer(relay, { port: 0, log: (entry) => logs.push(entry) });
+
+  return { key, clientId, deployment, relay, server, logs, clock };
+}
+
+/**
+ * Maps an address of the relay's public origin to the local service.
+ *
+ * @param server The relay service.
+ * @param address An address under {@link RELAY_PUBLIC_URL}.
+ * @returns The same path on the local service.
+ */
+export function localAddress(server: RunningServer, address: string): string {
+  const url = new URL(address);
+
+  if (url.origin !== RELAY_PUBLIC_URL) {
+    throw new Error("Not an address of the relay");
+  }
+
+  return server.url + url.pathname;
+}
+
+/**
+ * Decodes the payload of a JWT without checking it.
+ *
+ * @param jwt The JWT.
+ * @returns The payload.
+ */
+export function jwtPayload(jwt: string): Record<string, unknown> {
+  return JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
+}
+
+/** What the simulated wallet changes in its answer. */
+export interface WalletOptions {
+  /** Options of the issued credential. */
+  readonly credential?: CredentialOptions;
+  /** The audience to put in the presentation. Defaults to the client_id of the request. */
+  readonly audience?: string;
+  /** The nonce to put in the presentation. Defaults to the nonce of the request. */
+  readonly nonce?: string;
+}
+
+/** What the simulated wallet did. */
+export interface WalletRun {
+  /** The request object it fetched. */
+  readonly requestObject: string;
+  /** The presentation it posted. */
+  readonly presentation: string;
+  /** The HTTP status of the answer to its post. */
+  readonly status: number;
+  /** The parsed answer to its post. */
+  readonly body: Record<string, unknown>;
+}
+
+/**
+ * Plays the wallet app: opens the link, fetches the request object, makes a presentation of a fixture phone
+ * number card for its client_id and nonce, and posts it with direct_post to its response_uri, over loopback.
+ *
+ * @param server The relay service.
+ * @param link The link the holder client shows.
+ * @param options What to change in the answer.
+ * @returns What the wallet did.
+ */
+export async function simulateWallet(
+  server: RunningServer,
+  link: string,
+  options: WalletOptions = {}
+): Promise<WalletRun> {
+  const requestUri = new URL(link).searchParams.get("request_uri") ?? "";
+  const requestObject = await (await fetch(localAddress(server, requestUri))).text();
+  const request = jwtPayload(requestObject);
+  const presentation = createPresentation({
+    credentials: [issueCredential({ now: NOW, ...options.credential })],
+    audience: options.audience ?? String(request["client_id"]),
+    nonce: options.nonce ?? String(request["nonce"]),
+    now: NOW
+  });
+  const form = new URLSearchParams({
+    state: String(request["state"]),
+    vp_token: presentation,
+    presentation_submission: JSON.stringify({ id: "submission", definition_id: "definition", descriptor_map: [] })
+  });
+  const response = await fetch(localAddress(server, String(request["response_uri"])), {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString()
+  });
+
+  return {
+    requestObject,
+    presentation,
+    status: response.status,
+    body: (await response.json()) as Record<string, unknown>
+  };
 }

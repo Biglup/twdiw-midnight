@@ -89,23 +89,21 @@ function requireString(name: string, value: unknown): string {
   return value;
 }
 
+/** The members a presentation nonce is computed from, as POST /v1/sessions of the relay takes them. */
+export type SessionRequest = Omit<PresentationRequest, "presentation">;
+
 /**
- * Parses the body of POST /v1/share: a presentation, a holder commitment as 32 bytes of hexadecimal digits
- * and a request time as a whole number of seconds.
+ * Parses the members the presentation nonce is computed from: a holder commitment as 32 bytes of hexadecimal
+ * digits and a request time as a whole number of seconds.
  *
  * @param body The JSON body.
- * @returns The request.
- * @throws {OperatorError} INVALID_REQUEST or PAYLOAD_TOO_LARGE if the body is malformed.
+ * @returns The holder commitment and the request time.
+ * @throws {OperatorError} INVALID_REQUEST if the body is malformed.
  */
-export function parseShareRequest(body: unknown): PresentationRequest {
+export function parseSessionRequest(body: unknown): SessionRequest {
   const get = members(body, "body");
-  const presentation = requireString("presentation", get("presentation"));
   const timestamp = get("timestamp");
   let holderCommitment: Uint8Array;
-
-  if (Buffer.byteLength(presentation, "utf8") > MAX_PRESENTATION_BYTES) {
-    throw new OperatorError("PAYLOAD_TOO_LARGE", "presentation");
-  }
 
   try {
     holderCommitment = hexToBytes("holderCommitment", requireString("holderCommitment", get("holderCommitment")), 32);
@@ -117,7 +115,24 @@ export function parseShareRequest(body: unknown): PresentationRequest {
     throw new OperatorError("INVALID_REQUEST", "timestamp");
   }
 
-  return { presentation, holderCommitment, timestamp };
+  return { holderCommitment, timestamp };
+}
+
+/**
+ * Parses the body of POST /v1/share: a presentation and the members of {@link parseSessionRequest}.
+ *
+ * @param body The JSON body.
+ * @returns The request.
+ * @throws {OperatorError} INVALID_REQUEST or PAYLOAD_TOO_LARGE if the body is malformed.
+ */
+export function parseShareRequest(body: unknown): PresentationRequest {
+  const presentation = requireString("presentation", members(body, "body")("presentation"));
+
+  if (Buffer.byteLength(presentation, "utf8") > MAX_PRESENTATION_BYTES) {
+    throw new OperatorError("PAYLOAD_TOO_LARGE", "presentation");
+  }
+
+  return { presentation, ...parseSessionRequest(body) };
 }
 
 /**

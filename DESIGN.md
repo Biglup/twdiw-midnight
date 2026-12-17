@@ -1,0 +1,89 @@
+# Verified person checks on Midnight with threshold attesters
+
+Status: draft, December 17, 2026. On hold. Background and sources are in `RESEARCH.md`.
+
+## Goal
+
+Let a holder of Taiwan's Digital Identity Wallet prove to an app on Midnight that they hold a valid credential, once per app, without revealing who they are. The first credential is the mobile phone number card (門號電子卡), which every wallet user has. The check is "one verified phone number per app context". It does not identify a person.
+
+Uses in scope: pre-sales, limited drops, testnet faucets, airdrops, beta invites, review platforms, rate limits. Out of scope: voting, petitions or any other form of political participation.
+
+## Why attesters
+
+Midnight can verify ES256 in a circuit since Compact 0.35.0, but a full SD-JWT check is too heavy for phones today (see `RESEARCH.md`). Uniqueness per phone number also needs a secret: the number has about 10^8 possible values, so a plain hash of it can be reversed by anyone. Both problems are solved by attesters that verify the credential off chain and hold a shared secret key. The trust they need is spread across several independent operators so that no single one can cheat.
+
+## Parameters chosen by the deployer
+
+- `n`: number of operators, up to a compile-time maximum (proposed: 7).
+- `t`: how many operators must take part. 1 of 1 is allowed for testing.
+- The operators' signing public keys, stored in the contract.
+- Attestation lifetime, for example 30 days.
+- Accepted credential type and accepted issuer keys.
+
+## Operator setup
+
+- The operators run a distributed key generation. Each operator `i` holds a share `k_i` of a secret key `k` and publishes `K_i = k_i * G`. No party ever holds `k`.
+- Each operator also has a Jubjub Schnorr signing key, which the contract lists.
+- Replacing an operator reshares the same `k` among the new set. Generating a new `k` would change every seed and let users claim twice.
+
+## Getting an attestation
+
+1. The holder's device generates a random `holderSecret` and computes `holderCommitment = persistentHash(domain, holderSecret)`.
+2. The holder scans one QR code. The OID4VP request asks only for the phone number card. Its nonce is `hash(holderCommitment, deploymentId, timestamp)`, so the key binding JWT ties the presentation to this holder's commitment and a copy is useless to anyone else.
+3. The client sends the same presentation to `t` operators. Each operator checks it with twdiw-verify: issuer signature, accepted issuer, expiry, status list, key binding and the nonce.
+4. Each operator returns `y_i = k_i * H1(phone number)` with a proof of equal discrete logarithms against `K_i`. The client combines `t` shares with Lagrange coefficients into `k * H1(phone number)` and sets `seed = H2(k * H1(phone number))`. Fewer than `t` operators cannot compute the seed.
+5. Each operator checks the other shares' proofs, signs `m = persistentHash(domain, holderCommitment, seed, expiry, credentialType)` and keeps nothing. The holder stores `seed` and the signatures on the device. Nothing is written on chain at this step.
+
+## Proving to an app
+
+The contract holds the operator keys, `t`, the accepted credential type and, per app context, a set of used nullifiers. The circuit takes as private inputs `holderSecret`, `seed`, `expiry` and the signatures, and checks:
+
+- at least `t` valid signatures over `m` from distinct listed operators
+- `holderCommitment` matches `holderSecret`
+- `expiry` is later than the current block time
+- `nullifier = persistentHash(domain, seed, appContext)` is not in the used set
+
+It inserts the nullifier and discloses only the nullifier and the app context. Signatures and seed stay private, so proofs for different apps cannot be linked.
+
+## Threats
+
+| Threat | Result |
+|---|---|
+| One operator compromised | Cannot create fake holders or extra nullifiers |
+| Fewer than `t` operators colluding | Same as above |
+| `t` or more operators colluding | Can create fake attestations and can recover phone numbers by brute force. Operators must be independent of each other |
+| Operator sees the presentation | Sees the phone number while checking, as any verifier does. Must not store it |
+| Observer of the chain | Sees unlinkable nullifiers only |
+| Apps comparing records | Different nullifier per app context |
+| Holder claims twice | Same number gives the same seed and the same nullifier |
+| Holder reissues the card | Same number, same seed. Uniqueness does not depend on the holder key |
+| Credential revoked after attestation | Accepted until the attestation expires. Kept short for this reason |
+
+## Operator rules
+
+- Registered as a normal verifier in the wallet trust list, so the holder sees who asks and consents.
+- Requests only the phone number card.
+- No database, no personal data in logs, nothing written to disk.
+- Open source with reproducible builds. Later: run in a TEE with remote attestation.
+- The ministry should not run an operator, since it would learn which holders use Midnight.
+
+## Open items
+
+- Confirm what the phone number card contains: the full number, a hash, or only a flag. If it carries only a per-issuance identifier, uniqueness needs another design.
+- Confirm whether reissuing a card revokes the old one.
+- Choose the distributed key generation and resharing protocol.
+- Check whether FROST threshold Schnorr can produce signatures that `jubjubSchnorrVerify` accepts. If so, the contract can store one group key and check one signature.
+- Confirm that a registered sandbox verifier can set the OID4VP nonce.
+- Measure the circuit with `n` = 7.
+- Legal review of Midnight's terms before any public release. Communications and Legal review before any publication.
+
+## Build order
+
+1. Operator service with threshold key shares, built on twdiw-verify.
+2. Compact contract.
+3. Holder client.
+4. Pre-sale demo page.
+
+## Example
+
+A venue sells 500 tickets and wants to keep bots out of the pre-sale. Its ticketing partner deploys the contract with three independent operators, threshold 2, attestations valid for 30 days, and app context `show-2027-03-presale`. A fan taps "Verify", scans a QR code with the wallet app, consents to share the phone number card, and receives an attestation. Joining the pre-sale generates a proof in a second or two. A second try with the same number gets the same nullifier and is rejected. The venue learns only that a verified number joined once. The operators learn nothing about which sale it was. The same attestation works for another drop the next week under a different app context, with a nullifier that cannot be linked to the first.

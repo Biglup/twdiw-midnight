@@ -7,7 +7,8 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "e2e"
   ],
   "engines": {
     "node": ">=22"
@@ -15,9 +16,14 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
+    "test:e2e": "npm run test:e2e --workspace=@biglup/twdiw-midnight-e2e",
     "lint": "eslint . && prettier --check \"**/*.{js,ts,json}\"",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "format": "prettier --write \"**/*.{js,ts,json}\""
+    "format": "prettier --write \"**/*.{js,ts,json}\"",
+    "compile": "npm run compile --workspace=@biglup/twdiw-midnight-contract",
+    "deploy": "npm run deploy --workspace=@biglup/twdiw-midnight-contract --",
+    "env:up": "docker compose up -d --wait",
+    "env:down": "docker compose down"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

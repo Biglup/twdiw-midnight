@@ -1,0 +1,22 @@
+{
+  "name": "@biglup/twdiw-midnight-e2e",
+  "version": "0.1.0",
+  "description": "End to end test of attesting and proving on a local Midnight network.",
+  "license": "Apache-2.0",
+  "author": "Biglup Labs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && tsc --noEmit",
+    "test:e2e": "npm run compile --workspace=@biglup/twdiw-midnight-contract && vitest run"
+  },
+  "devDependencies": {
+    "@biglup/twdiw-midnight-client": "0.1.0",
+    "@biglup/twdiw-midnight-contract": "0.1.0",
+    "@biglup/twdiw-midnight-fixtures": "0.1.0",
+    "@biglup/twdiw-midnight-operator": "0.1.0"
+  }
+}

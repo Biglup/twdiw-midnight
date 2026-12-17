@@ -9,11 +9,24 @@
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "twdiw-midnight-deploy": "./dist/deploy-main.js"
+  },
   "exports": {
     ".": {
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./deploy": {
+      "source": "./src/deploy.ts",
+      "types": "./dist/deploy.d.ts",
+      "default": "./dist/deploy.js"
+    },
+    "./deploy-cli": {
+      "source": "./src/deploy-cli.ts",
+      "types": "./dist/deploy-cli.d.ts",
+      "default": "./dist/deploy-cli.js"
     }
   },
   "files": [
@@ -27,9 +40,17 @@
     "compile:fast": "compact compile --skip-zk src/twdiw-midnight.compact src/managed/twdiw-midnight",
     "build": "npm run compile && tsc -p tsconfig.build.json && cp -R src/managed dist/",
     "typecheck": "npm run compile:fast && tsc --noEmit",
-    "test": "npm run compile:fast && vitest run"
+    "test": "npm run compile:fast && vitest run",
+    "deploy": "npm run build && node dist/deploy-main.js"
   },
   "dependencies": {
-    "@midnight-ntwrk/compact-runtime": "0.22.0"
+    "@midnight-ntwrk/compact-runtime": "0.22.0",
+    "@midnightntwrk/midnight-js-contracts": "6.0.0",
+    "@midnightntwrk/midnight-js-http-client-proof-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-indexer-public-data-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-node-zk-config-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-protocol": "6.0.0",
+    "@midnightntwrk/midnight-js-types": "6.0.0",
+    "@midnightntwrk/testkit-js": "6.0.0"
   }
 }

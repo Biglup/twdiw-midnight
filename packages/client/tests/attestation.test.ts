@@ -1,0 +1,342 @@
+/**
+ * \file attestation.test.ts
+ *
+ * \author angel.castillo
+ *
+ * Copyright 2026 Biglup Labs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { credentialTypeId } from "@biglup/twdiw-midnight-contract";
+import {
+  attestationExpiry,
+  attestationMessage,
+  bytesToHex,
+  nullifier,
+  scalarToHex,
+  verifyAttestationSignature
+} from "@biglup/twdiw-midnight-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  LIFETIME_SECONDS,
+  NOW,
+  type RunningOperators,
+  startOperators,
+  StatusFixtures,
+  testDeployment
+} from "../../operator/tests/harness.js";
+import {
+  appContext,
+  type Attestation,
+  ClientError,
+  createHolder,
+  fetchOperatorSet,
+  type OperatorFailure,
+  proveForApp,
+  requestAttestation
+} from "../src/index.js";
+import { presentationFor, PRIVATE_STATE_ID, recordingFetch, simulatedContract, type Tamper } from "./harness.js";
+
+const generated = testDeployment(3, 2);
+const status = new StatusFixtures();
+let running: RunningOperators;
+let urls: string[];
+
+beforeAll(async () => {
+  running = await startOperators(generated.configs, status);
+  urls = running.servers.map((server) => server.url);
+});
+
+afterAll(async () => {
+  await running.close();
+});
+
+/**
+ * Returns the address of an operator, failing the test if it is missing.
+ *
+ * @param index The operator index, starting from 1.
+ * @returns The base address.
+ */
+function url(index: number): string {
+  const found = urls[index - 1];
+
+  if (found === undefined) {
+    throw new Error(`No operator ${String(index)}`);
+  }
+
+  return found;
+}
+
+/**
+ * Runs the attestation flow for a new holder against the test operators.
+ *
+ * @param tampers The operator answers to rewrite.
+ * @param unreachable The operators that cannot be reached.
+ * @returns The holder, the attestation, the skipped operators and the requested addresses.
+ */
+async function attestNewHolder(tampers: readonly Tamper[] = [], unreachable: readonly string[] = []) {
+  const holder = createHolder();
+  const recorder = recordingFetch(tampers, unreachable);
+  const reported: OperatorFailure[] = [];
+  const attestation = await requestAttestation({
+    operators: urls,
+    holder,
+    presentation: presentationFor(generated, holder),
+    timestamp: NOW,
+    fetch: recorder.fetch,
+    onFailure: (failure) => reported.push(failure)
+  });
+
+  return { holder, attestation, reported, requested: recorder.requested };
+}
+
+/**
+ * Lists the operator indices that signed an attestation.
+ *
+ * @param attestation The attestation.
+ * @returns The indices, starting from 1.
+ */
+function signers(attestation: Attestation): number[] {
+  return attestation.signatures.flatMap((signature, slot) => (signature === undefined ? [] : [slot + 1]));
+}
+
+/**
+ * Captures the client error a promise rejects with.
+ *
+ * @param promise The promise.
+ * @returns The error.
+ */
+async function clientError(promise: Promise<unknown>): Promise<ClientError> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof ClientError) {
+      return error;
+    }
+
+    throw error;
+  }
+
+  throw new Error("Expected a client error");
+}
+
+describe("fetchOperatorSet", () => {
+  it("returns the deployment every operator reports", async () => {
+    const set = await fetchOperatorSet({ operators: urls });
+
+    expect(bytesToHex(set.deployment.deploymentId)).toBe(bytesToHex(generated.deployment.deploymentId));
+    expect(set.endpoints).toEqual(urls.map((address, position) => ({ url: address, index: position + 1 })));
+    expect(set.failures).toEqual([]);
+  });
+
+  it("stops when operators report different deployments", async () => {
+    const { fetch } = recordingFetch([
+      {
+        url: url(2),
+        path: "/v1/info",
+        change: (body) => ({ ...body, deployment: { ...(body["deployment"] as object), lifetimeSeconds: 99 * 86_400 } })
+      }
+    ]);
+    const error = await clientError(fetchOperatorSet({ operators: urls, fetch }));
+
+    expect(error.code).toBe("DEPLOYMENT_MISMATCH");
+    expect(error.failures).toContainEqual({ url: url(2), stage: "info", reason: "DEPLOYMENT_MISMATCH" });
+  });
+
+  it("stops when two operators claim the same index", async () => {
+    const { fetch } = recordingFetch([{ url: url(3), path: "/v1/info", change: (body) => ({ ...body, index: 1 }) }]);
+
+    expect((await clientError(fetchOperatorSet({ operators: urls, fetch }))).code).toBe("DEPLOYMENT_MISMATCH");
+  });
+
+  it("skips operators that cannot be reached or answer garbage", async () => {
+    const { fetch } = recordingFetch([{ url: url(1), path: "/v1/info", change: () => ({ index: 1 }) }], [url(3)]);
+    const error = await clientError(fetchOperatorSet({ operators: urls, fetch }));
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.failures).toEqual([
+      { url: url(1), stage: "info", reason: "INVALID_ANSWER" },
+      { url: url(3), stage: "info", reason: "UNREACHABLE" }
+    ]);
+  });
+});
+
+describe("requestAttestation", () => {
+  it("obtains an attestation from t operators that the contract accepts once per app context", async () => {
+    const { holder, attestation, reported, requested } = await attestNewHolder();
+    const context = appContext("faucet-2027-week-12");
+    const { contract, providers, states } = await simulatedContract(generated, attestation);
+    const expiry = BigInt(attestationExpiry(NOW, LIFETIME_SECONDS));
+
+    expect(reported).toEqual([]);
+    expect(requested.filter((address) => address.endsWith("/v1/share"))).toHaveLength(2);
+    expect(signers(attestation)).toEqual([1, 2]);
+    expect(attestation.signatures).toHaveLength(3);
+    expect(attestation.expiry).toBe(expiry);
+    expect(attestation.holderSecret).toEqual(holder.holderSecret);
+
+    const message = attestationMessage({
+      deploymentId: generated.deployment.deploymentId,
+      holderCommitment: holder.holderCommitment,
+      seed: attestation.seed,
+      expiry,
+      credentialType: credentialTypeId(generated.deployment.credentialType)
+    });
+    const verified = attestation.signatures.map((signature, slot) => {
+      const signingKey = generated.deployment.operators[slot]?.signingKey;
+
+      return (
+        signature !== undefined &&
+        signingKey !== undefined &&
+        verifyAttestationSignature(signingKey, message, signature)
+      );
+    });
+
+    expect(verified).toEqual([true, true, false]);
+
+    const options = {
+      attestation,
+      appContext: context,
+      contract,
+      providers,
+      privateStateId: PRIVATE_STATE_ID,
+      now: NOW
+    };
+    const proof = await proveForApp(options);
+
+    expect(proof.nullifier).toEqual(nullifier(attestation.seed, context));
+    expect(proof.appContext).toEqual(context);
+    expect(proof.txId).toBe("tx-1");
+    expect(states.size).toBe(1);
+    await expect(proveForApp(options)).rejects.toThrow("Nullifier already used");
+
+    const other = await proveForApp({ ...options, appContext: appContext("show-2027-03-presale") });
+
+    expect(other.nullifier).not.toEqual(proof.nullifier);
+  });
+
+  it("gives the same seed to the same phone number whichever operators take part", async () => {
+    const first = await attestNewHolder();
+    const second = await attestNewHolder([], [url(1)]);
+
+    expect(signers(second.attestation)).toEqual([2, 3]);
+    expect(second.attestation.seed).toEqual(first.attestation.seed);
+    expect(second.attestation.holderSecret).not.toEqual(first.attestation.holderSecret);
+  });
+
+  it("skips an operator whose partial proof is invalid", async () => {
+    const tamper: Tamper = {
+      url: url(1),
+      path: "/v1/share",
+      change: (body) => ({ ...body, dleqProof: { ...(body["dleqProof"] as object), response: scalarToHex(1n) } })
+    };
+    const { attestation, reported } = await attestNewHolder([tamper]);
+
+    expect(reported).toEqual([{ url: url(1), stage: "share", reason: "INVALID_PROOF" }]);
+    expect(signers(attestation)).toEqual([2, 3]);
+  });
+
+  it("skips an operator that returns a mismatching seed", async () => {
+    const tamper: Tamper = {
+      url: url(2),
+      path: "/v1/sign",
+      change: (body) => ({ ...body, seed: "ab".repeat(32) })
+    };
+    const { attestation, reported } = await attestNewHolder([tamper]);
+
+    expect(reported).toEqual([{ url: url(2), stage: "sign", reason: "SEED_MISMATCH" }]);
+    expect(signers(attestation)).toEqual([1, 3]);
+  });
+
+  it("reports an operator that returns another expiry or an invalid signature", async () => {
+    const holder = createHolder();
+    const { fetch } = recordingFetch([
+      { url: url(1), path: "/v1/sign", change: (body) => ({ ...body, expiry: Number(body["expiry"]) + 86_400 }) },
+      {
+        url: url(2),
+        path: "/v1/sign",
+        change: (body) => ({ ...body, signature: { ...(body["signature"] as object), response: scalarToHex(1n) } })
+      }
+    ]);
+    const error = await clientError(
+      requestAttestation({
+        operators: urls,
+        holder,
+        presentation: presentationFor(generated, holder),
+        timestamp: NOW,
+        fetch
+      })
+    );
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.failures).toEqual([
+      { url: url(1), stage: "sign", reason: "EXPIRY_MISMATCH" },
+      { url: url(2), stage: "sign", reason: "INVALID_SIGNATURE" }
+    ]);
+  });
+
+  it("reports every operator when too few give valid answers", async () => {
+    const holder = createHolder();
+    const { fetch } = recordingFetch(
+      [{ url: url(3), path: "/v1/sign", change: (body) => ({ ...body, index: 1 }) }],
+      [url(1)]
+    );
+    const error = await clientError(
+      requestAttestation({
+        operators: urls,
+        holder,
+        presentation: presentationFor(generated, holder),
+        timestamp: NOW,
+        fetch
+      })
+    );
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.failures).toEqual([
+      { url: url(1), stage: "info", reason: "UNREACHABLE" },
+      { url: url(3), stage: "sign", reason: "INDEX_MISMATCH" }
+    ]);
+  });
+
+  it("reports the refusals of the operators", async () => {
+    const holder = createHolder();
+    const presentation = presentationFor(generated, createHolder());
+    const error = await clientError(requestAttestation({ operators: urls, holder, presentation, timestamp: NOW }));
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.failures.map((failure) => failure.error)).toEqual([
+      "INVALID_PRESENTATION",
+      "INVALID_PRESENTATION",
+      "INVALID_PRESENTATION"
+    ]);
+  });
+
+  it("refuses a presentation that does not disclose a phone number before contacting any operator for a share", async () => {
+    const holder = createHolder();
+    const recorder = recordingFetch();
+    const error = await clientError(
+      requestAttestation({
+        operators: urls,
+        holder,
+        presentation: presentationFor(generated, holder, { withholdPhoneNumber: true }),
+        timestamp: NOW,
+        fetch: recorder.fetch
+      })
+    );
+
+    expect(error.code).toBe("PHONE_NUMBER_UNREADABLE");
+    expect(recorder.requested.every((address) => address.endsWith("/v1/info"))).toBe(true);
+  });
+});

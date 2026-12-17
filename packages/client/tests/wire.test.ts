@@ -1,0 +1,200 @@
+/**
+ * \file wire.test.ts
+ *
+ * \author angel.castillo
+ *
+ * Copyright 2026 Biglup Labs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { credentialTypeId } from "@biglup/twdiw-midnight-contract";
+import {
+  bytesToHex,
+  dealPrfKey,
+  deploymentToJson,
+  encodeSignature,
+  evaluatePartial,
+  generateSigningKeyPair,
+  pointToHex,
+  SECONDS_PER_DAY,
+  signAttestation
+} from "@biglup/twdiw-midnight-core";
+import { describe, expect, it } from "vitest";
+
+import {
+  callOperator,
+  encodePartial,
+  type Fetch,
+  OperatorFault,
+  parseInfo,
+  parseShare,
+  parseSign
+} from "../src/index.js";
+
+const DEAL = dealPrfKey(2, 2);
+const DEPLOYMENT = deploymentToJson({
+  deploymentId: new Uint8Array(32).fill(1),
+  threshold: 2,
+  credentialType: "MobilePhoneNumberCard",
+  phoneClaim: "mobile_number",
+  audience: "https://verifier.example",
+  acceptedIssuers: ["did:key:issuer"],
+  statusListKeys: "https://issuer.example/api/keys",
+  lifetimeSeconds: 30 * SECONDS_PER_DAY,
+  operators: DEAL.publicShares.map((publicShare, position) => ({
+    index: position + 1,
+    signingKey: generateSigningKeyPair().publicKey,
+    publicShare
+  }))
+});
+
+/**
+ * Captures the fault a call throws.
+ *
+ * @param action The call.
+ * @returns The fault.
+ */
+async function fault(action: () => unknown): Promise<OperatorFault> {
+  try {
+    await action();
+  } catch (error) {
+    if (error instanceof OperatorFault) {
+      return error;
+    }
+  }
+
+  throw new Error("Expected a fault");
+}
+
+/**
+ * Creates a fetch that answers every call with the same response.
+ *
+ * @param answer Builds the response.
+ * @param calls Receives the address and options of each call.
+ * @returns The fetch.
+ */
+function answering(answer: () => Response, calls: unknown[] = []): Fetch {
+  return (input, init) => {
+    calls.push({ input, init });
+
+    return Promise.resolve(answer());
+  };
+}
+
+describe("callOperator", () => {
+  it("sends GET and JSON POST requests to the route under the base address", async () => {
+    const calls: unknown[] = [];
+    const fetch = answering(() => Response.json({ ok: true }), calls);
+
+    expect(await callOperator(fetch, "http://127.0.0.1:1/", "/v1/info")).toEqual({ ok: true });
+    expect(await callOperator(fetch, "http://127.0.0.1:1", "/v1/share", { a: 1 })).toEqual({ ok: true });
+    expect(calls).toEqual([
+      { input: "http://127.0.0.1:1/v1/info", init: { method: "GET" } },
+      {
+        input: "http://127.0.0.1:1/v1/share",
+        init: { method: "POST", headers: { "content-type": "application/json" }, body: '{"a":1}' }
+      }
+    ]);
+  });
+
+  it("turns failures into faults", async () => {
+    const unreachable: Fetch = () => Promise.reject(new TypeError("fetch failed"));
+    const refused = answering(() => Response.json({ requestId: "x", error: "STALE_TIMESTAMP" }, { status: 422 }));
+    const bare = answering(() => Response.json({}, { status: 503 }));
+    const garbage = answering(() => new Response("<html>", { status: 200 }));
+
+    expect((await fault(() => callOperator(unreachable, "http://a", "/v1/info"))).reason).toBe("UNREACHABLE");
+    expect(await fault(() => callOperator(refused, "http://a", "/v1/info"))).toMatchObject({
+      reason: "REFUSED",
+      error: "STALE_TIMESTAMP"
+    });
+    expect((await fault(() => callOperator(bare, "http://a", "/v1/info"))).error).toBe("503");
+    expect((await fault(() => callOperator(garbage, "http://a", "/v1/info"))).reason).toBe("INVALID_ANSWER");
+  });
+});
+
+describe("parseInfo", () => {
+  const info = {
+    index: 2,
+    clockSkewSeconds: 300,
+    credentialTypeId: bytesToHex(credentialTypeId("MobilePhoneNumberCard")),
+    deployment: DEPLOYMENT
+  };
+
+  it("reads the index and the deployment", () => {
+    const parsed = parseInfo(info);
+
+    expect(parsed.index).toBe(2);
+    expect(deploymentToJson(parsed.deployment)).toEqual(DEPLOYMENT);
+  });
+
+  it("refuses a malformed answer", async () => {
+    for (const answer of [
+      null,
+      [],
+      { ...info, index: 0 },
+      { ...info, credentialTypeId: "00".repeat(32) },
+      { ...info, deployment: { ...DEPLOYMENT, threshold: 3 } }
+    ]) {
+      expect((await fault(() => parseInfo(answer))).reason).toBe("INVALID_ANSWER");
+    }
+  });
+});
+
+describe("parseShare and encodePartial", () => {
+  it("round-trip a partial", () => {
+    const partial = evaluatePartial(DEAL.shares[0] ?? { index: 1, value: 1n }, "0900000000");
+
+    expect(parseShare(JSON.parse(JSON.stringify(encodePartial(partial))))).toEqual(partial);
+  });
+
+  it("refuses a malformed partial", async () => {
+    const encoded = encodePartial(evaluatePartial(DEAL.shares[0] ?? { index: 1, value: 1n }, "0900000000"));
+
+    for (const answer of [
+      { ...encoded, partial: "00" },
+      { ...encoded, index: "1" },
+      { ...encoded, dleqProof: null },
+      { ...encoded, dleqProof: { challenge: "ff".repeat(32), response: encoded.dleqProof.response } }
+    ]) {
+      expect((await fault(() => parseShare(answer))).reason).toBe("INVALID_ANSWER");
+    }
+  });
+});
+
+describe("parseSign", () => {
+  const signature = signAttestation(7n, new Uint8Array(32).fill(1));
+  const answer = { index: 1, signature: encodeSignature(signature), seed: "0a".repeat(32), expiry: 1_802_563_200 };
+
+  it("reads the signature, seed and expiry", () => {
+    expect(parseSign(answer)).toEqual({
+      index: 1,
+      signature,
+      seed: new Uint8Array(32).fill(10),
+      expiry: 1_802_563_200n
+    });
+  });
+
+  it("refuses a malformed answer", async () => {
+    for (const changed of [
+      { ...answer, expiry: -1 },
+      { ...answer, expiry: "1" },
+      { ...answer, seed: "0a" },
+      { ...answer, signature: { announcement: pointToHex({ x: 0n, y: 1n }) } },
+      { ...answer, signature: { ...answer.signature, announcement: "01".repeat(64) } }
+    ]) {
+      expect((await fault(() => parseSign(changed))).reason).toBe("INVALID_ANSWER");
+    }
+  });
+});

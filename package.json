@@ -7,7 +7,12 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*",
+    "packages/contract",
+    "packages/core",
+    "packages/fixtures",
+    "packages/operator",
+    "packages/client",
+    "packages/demo",
     "e2e"
   ],
   "engines": {
@@ -22,6 +27,7 @@
     "format": "prettier --write \"**/*.{js,ts,json}\"",
     "compile": "npm run compile --workspace=@biglup/twdiw-midnight-contract",
     "deploy": "npm run deploy --workspace=@biglup/twdiw-midnight-contract --",
+    "operator": "node packages/operator/dist/main.js",
     "env:up": "docker compose up -d --wait",
     "env:down": "docker compose down"
   },

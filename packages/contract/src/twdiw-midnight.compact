@@ -159,11 +159,17 @@ export pure circuit hashPhoneNumber(phoneNumber: Bytes<32>): JubjubPoint {
 }
 
 // Returns 1 if the holder has a valid signature from the operator in the given slot over the
-// message, and 0 otherwise. Inactive slots never count.
-circuit signatureWeight(slot: Uint<8>, publicKey: JubjubPoint, message: Field): Uint<1> {
+// message, and 0 otherwise. Inactive slots never count. The signature of an inactive slot is checked
+// against standIn, a point with no known discrete logarithm, so every slot runs the same check.
+circuit signatureWeight(
+  slot: Uint<8>,
+  publicKey: JubjubPoint,
+  message: Field,
+  standIn: JubjubPoint
+): Uint<1> {
   const signature = operatorSignature(slot);
   const active = slot < operatorCount;
-  const verifyingKey = active ? publicKey : hashToCurve<Bytes<32>>(pad(32, "twdiw-midnight:unused-slot:v1"));
+  const verifyingKey = active ? publicKey : standIn;
   const valid = jubjubSchnorrVerify<1>([message], signature.value, verifyingKey);
 
   return active && signature.is_some && valid ? 1 : 0;
@@ -184,14 +190,15 @@ export circuit prove(appContext: Bytes<32>, validUntil: Uint<64>): ProofOutput {
   const seed = attestationSeed();
   const expiry = attestationExpiry();
   const message = degradeToTransient(attestationMessage(deploymentId, commitment, seed, expiry, credentialType));
+  const standIn = hashToCurve<Bytes<32>>(pad(32, "twdiw-midnight:unused-slot:v1"));
 
-  const signatures = signatureWeight(0, operatorKeys[0], message) +
-    signatureWeight(1, operatorKeys[1], message) +
-    signatureWeight(2, operatorKeys[2], message) +
-    signatureWeight(3, operatorKeys[3], message) +
-    signatureWeight(4, operatorKeys[4], message) +
-    signatureWeight(5, operatorKeys[5], message) +
-    signatureWeight(6, operatorKeys[6], message);
+  const signatures = signatureWeight(0, operatorKeys[0], message, standIn) +
+    signatureWeight(1, operatorKeys[1], message, standIn) +
+    signatureWeight(2, operatorKeys[2], message, standIn) +
+    signatureWeight(3, operatorKeys[3], message, standIn) +
+    signatureWeight(4, operatorKeys[4], message, standIn) +
+    signatureWeight(5, operatorKeys[5], message, standIn) +
+    signatureWeight(6, operatorKeys[6], message, standIn);
 
   assert(disclose(signatures >= threshold), "Not enough operator signatures");
 

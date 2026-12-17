@@ -19,7 +19,7 @@ The node is reported healthy once block 1 exists, and the indexer starts after t
 ```sh
 npm run env:up      # start the three services and wait until they are healthy
 npm run compile     # compile the contract with its proving and verifier keys
-npm run deploy -- --deployment <dir>/deployment.json
+npm run deploy -- --deployment /absolute/path/to/deployment.json
 npm run test:e2e    # compile, then run the end to end test against the services
 npm run env:down    # stop and remove the services
 ```
@@ -28,7 +28,7 @@ npm run env:down    # stop and remove the services
 
 ### Deploying
 
-`npm run deploy` builds the contract package and deploys the contract with the values of the public deployment file that `twdiw-midnight-operator keygen` writes: the operator signing keys in index order (n is their number), the threshold t, the accepted credential type and the deployment identifier. It prints the contract address. Relative paths are resolved against the directory the command is run from.
+`npm run deploy` builds the contract package and deploys the contract with the values of the public deployment file that `twdiw-midnight-operator keygen` writes: the operator signing keys in index order (n is their number), the threshold t, the accepted credential type and the deployment identifier. It prints the contract address on its last line. Pass the deployment file as an absolute path: npm runs the script from the nearest directory with a `package.json`, so a relative path is resolved against that directory, which may not be the one the command was typed in.
 
 The services default to the local ones and can be changed with `--network-id`, `--indexer`, `--indexer-ws`, `--node`, `--node-ws` and `--proof-server`. The wallet seed comes from `TWDIW_DEPLOYER_SEED`; on the local network it defaults to the dev preset seed, and on any other network it is required.
 

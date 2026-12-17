@@ -120,7 +120,7 @@ base58 and prefixed with `did:key:z`. The `client_id` is derived from the key, s
 identity.
 
 ```sh
-twdiw-midnight-operator relay-key --out relay-key.json
+npm run operator -- relay-key --out /absolute/path/relay-key.json
 ```
 
 writes a new key readable by its owner only and prints its `client_id`.
@@ -144,12 +144,16 @@ page served from another origin, the proxy also adds the cross-origin headers th
 `/v1/sessions` routes.
 
 Anyone can open sessions until the relay holds as many as it can, after which it refuses new ones until some
-expire. Rate limiting `POST /v1/sessions` per client address at the reverse proxy is recommended, so that one
-client cannot use up the capacity.
+expire. Rate limiting `POST /v1/sessions` and `POST /v1/responses` per client address at the reverse proxy is
+recommended, so that one client cannot use up the capacity or flood the relay with posts.
+
+One case cannot be closed by the relay. Someone who sees the QR code of a session and holds their own valid card
+can answer the session before the holder does. This only disrupts that session: the holder opens a new one, and the
+answer cannot be used for any other holder commitment.
 
 ### The configuration file
 
-```json
+```json relay-config
 {
   "publicUrl": "https://relay.example",
   "clientName": "Example ticketing",
@@ -158,8 +162,8 @@ client cannot use up the capacity.
   "clockSkewSeconds": 300,
   "host": "127.0.0.1",
   "port": 8090,
-  "signingKey": { "kty": "EC", "crv": "P-256", "x": "...", "y": "...", "d": "..." },
-  "deployment": { "...": "the public deployment file written by keygen" }
+  "signingKey": { "kty": "EC", "crv": "P-256", "x": "<base64url>", "y": "<base64url>", "d": "<base64url>" },
+  "deployment": "<the public deployment file written by keygen>"
 }
 ```
 
@@ -178,7 +182,7 @@ The environment variables `TWDIW_RELAY_SIGNING_KEY`, `TWDIW_RELAY_HOST` and `TWD
 over the file, so the key can be kept out of it. The relay starts with:
 
 ```sh
-twdiw-midnight-operator relay --config relay.json
+npm run operator -- relay --config /absolute/path/relay.json
 ```
 
 or with the file named by `TWDIW_RELAY_CONFIG`.

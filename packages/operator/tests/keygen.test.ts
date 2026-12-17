@@ -18,7 +18,7 @@
  * limitations under the License.
  */
 
-import { nullifier } from "@biglup/twdiw-midnight-core";
+import { nullifier, parseDeployment, scalarToHex } from "@biglup/twdiw-midnight-core";
 import { TEST_ISSUER_KEY } from "@biglup/twdiw-midnight-fixtures";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,10 +33,8 @@ import {
   type LogEntry,
   loadOperatorConfig,
   operatorFileName,
-  parseDeployment,
   PORT_VARIABLE,
-  runCli,
-  scalarToHex
+  runCli
 } from "../src/index.js";
 import {
   APP_CONTEXT,

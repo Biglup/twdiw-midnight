@@ -19,7 +19,13 @@
  */
 
 import { credentialTypeId, MAX_OPERATORS, operatorSlots, proofTimeBound } from "@biglup/twdiw-midnight-contract";
-import { generateHolderSecret, holderCommitment, presentationNonce } from "@biglup/twdiw-midnight-core";
+import {
+  bytesToHex,
+  decodeSignature,
+  generateHolderSecret,
+  holderCommitment,
+  presentationNonce
+} from "@biglup/twdiw-midnight-core";
 import {
   createPresentation,
   type CredentialOptions,
@@ -35,8 +41,6 @@ import {
 
 import { TwdiwMidnightSimulator } from "../../contract/tests/twdiw-midnight.simulator.js";
 import {
-  bytesToHex,
-  decodeSignature,
   type GeneratedDeployment,
   generateDeployment,
   type LogEntry,

@@ -19,8 +19,8 @@
  */
 
 import { MAX_OPERATORS } from "@biglup/twdiw-midnight-contract";
+import { type EncodedDleqProof, type EncodedSignature, hexToBytes } from "@biglup/twdiw-midnight-core";
 
-import { type EncodedDleqProof, type EncodedSignature, hexToBytes } from "./encoding.js";
 import { OperatorError } from "./errors.js";
 import { MAX_PRESENTATION_BYTES, type PresentationRequest } from "./verification.js";
 

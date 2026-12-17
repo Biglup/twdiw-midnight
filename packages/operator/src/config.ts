@@ -18,15 +18,19 @@
  * limitations under the License.
  */
 
-import { MAX_OPERATORS } from "@biglup/twdiw-midnight-contract";
-import { type JubjubPoint, pointsEqual, signingPublicKey } from "@biglup/twdiw-midnight-core";
+import {
+  type Deployment,
+  hexToScalar,
+  parseDeployment,
+  pointsEqual,
+  scalarToHex,
+  SECONDS_PER_DAY,
+  signingPublicKey,
+  deploymentToJson,
+  type DeploymentJson
+} from "@biglup/twdiw-midnight-core";
 import { ecMulGenerator } from "@midnight-ntwrk/compact-runtime";
 import { readFile } from "node:fs/promises";
-
-import { bytesToHex, hexToBytes, hexToPoint, hexToScalar, pointToHex, scalarToHex } from "./encoding.js";
-
-/** Seconds in a day, the granularity of attestation expiries. */
-export const SECONDS_PER_DAY = 86_400;
 
 /** Clock skew, in seconds, accepted when none is configured. */
 export const DEFAULT_CLOCK_SKEW_SECONDS = 300;
@@ -52,38 +56,6 @@ export const HOST_VARIABLE = "TWDIW_OPERATOR_HOST";
 /** Environment variable that holds the listening port, taking precedence over the file. */
 export const PORT_VARIABLE = "TWDIW_OPERATOR_PORT";
 
-/** The public values of one operator of a deployment. */
-export interface OperatorEntry {
-  /** The operator index, starting from 1. It is also its contract slot plus one and its PRF share index. */
-  readonly index: number;
-  /** The Jubjub Schnorr public key the contract lists for the operator. */
-  readonly signingKey: JubjubPoint;
-  /** The public share K_i = k_i * G of the operator's PRF key share. */
-  readonly publicShare: JubjubPoint;
-}
-
-/** What every operator of a deployment agrees on. None of it is secret. */
-export interface Deployment {
-  /** The 32-byte identifier of the deployment, as the contract stores it. */
-  readonly deploymentId: Uint8Array;
-  /** The number t of operators that must take part. */
-  readonly threshold: number;
-  /** The accepted credential type name. */
-  readonly credentialType: string;
-  /** The name of the claim that holds the phone number. */
-  readonly phoneClaim: string;
-  /** The audience every presentation must be made for. */
-  readonly audience: string;
-  /** The DIDs of the accepted issuers. */
-  readonly acceptedIssuers: readonly string[];
-  /** The HTTPS address of the key set the status lists must be signed with. */
-  readonly statusListKeys: string;
-  /** How long an attestation lasts, in seconds, before its expiry is rounded down to a whole day. */
-  readonly lifetimeSeconds: number;
-  /** The operators in index order. Their number is n. */
-  readonly operators: readonly OperatorEntry[];
-}
-
 /** Everything one operator runs with. */
 export interface OperatorConfig {
   /** The operator's own index, starting from 1. */
@@ -100,40 +72,6 @@ export interface OperatorConfig {
   readonly port: number;
   /** The deployment the operator belongs to. */
   readonly deployment: Deployment;
-}
-
-/** The public values of one operator as JSON. */
-export interface OperatorEntryJson {
-  /** The operator index, starting from 1. */
-  readonly index: number;
-  /** The signing public key as a hexadecimal point. */
-  readonly signingKey: string;
-  /** The public share K_i as a hexadecimal point. */
-  readonly publicShare: string;
-}
-
-/** A deployment as JSON, the content of the public deployment file. */
-export interface DeploymentJson {
-  /** The deployment identifier as 32 bytes of hexadecimal digits. */
-  readonly deploymentId: string;
-  /** The number n of operators. */
-  readonly count: number;
-  /** The number t of operators that must take part. */
-  readonly threshold: number;
-  /** The accepted credential type name. */
-  readonly credentialType: string;
-  /** The name of the claim that holds the phone number. */
-  readonly phoneClaim: string;
-  /** The audience every presentation must be made for. */
-  readonly audience: string;
-  /** The DIDs of the accepted issuers. */
-  readonly acceptedIssuers: readonly string[];
-  /** The HTTPS address of the key set the status lists must be signed with. */
-  readonly statusListKeys: string;
-  /** How long an attestation lasts, in seconds, before its expiry is rounded down to a whole day. */
-  readonly lifetimeSeconds: number;
-  /** The operators in index order. */
-  readonly operators: readonly OperatorEntryJson[];
 }
 
 /** An operator configuration as JSON. The secret members may be left out and given by the environment. */
@@ -207,102 +145,6 @@ function integerInRange(name: string, value: unknown, min: number, max: number):
   }
 
   return value;
-}
-
-/**
- * Checks that a value is an HTTPS address.
- *
- * @param name The name used in the error message.
- * @param value The value.
- * @returns The address.
- * @throws {Error} If the value is not an HTTPS address.
- */
-function httpsUrl(name: string, value: unknown): string {
-  const text = nonEmptyString(name, value);
-
-  if (!URL.canParse(text) || new URL(text).protocol !== "https:") {
-    throw new Error(`${name} must be an HTTPS address`);
-  }
-
-  return text;
-}
-
-/**
- * Validates the public values of one operator.
- *
- * @param value The JSON value.
- * @param position The position of the entry in the list, starting from 0.
- * @returns The operator entry.
- * @throws {Error} If a member is missing or invalid.
- */
-function parseOperatorEntry(value: unknown, position: number): OperatorEntry {
-  const name = `Operator ${String(position + 1)}`;
-  const get = members(value, name);
-  const index = integerInRange(`${name} index`, get("index"), 1, MAX_OPERATORS);
-
-  if (index !== position + 1) {
-    throw new Error(`Operators must be listed in index order starting from 1`);
-  }
-
-  return {
-    index,
-    signingKey: hexToPoint(`${name} signing key`, nonEmptyString(`${name} signing key`, get("signingKey"))),
-    publicShare: hexToPoint(`${name} public share`, nonEmptyString(`${name} public share`, get("publicShare")))
-  };
-}
-
-/**
- * Validates a deployment, the content of the public deployment file.
- *
- * @param value The JSON value.
- * @returns The deployment.
- * @throws {Error} If a member is missing or invalid, or the members do not agree.
- */
-export function parseDeployment(value: unknown): Deployment {
-  const get = members(value, "Deployment");
-  const operatorList = get("operators");
-
-  if (!Array.isArray(operatorList)) {
-    throw new Error("Deployment operators must be an array");
-  }
-
-  const count = integerInRange("Operator count", get("count"), 1, MAX_OPERATORS);
-
-  if (operatorList.length !== count) {
-    throw new Error("Operator count must equal the number of operators listed");
-  }
-
-  const operators = operatorList.map((entry, position) => parseOperatorEntry(entry, position));
-  const signingKeys = new Set(operators.map((entry) => pointToHex(entry.signingKey)));
-
-  if (signingKeys.size !== operators.length) {
-    throw new Error("Operator signing keys must be distinct");
-  }
-
-  const issuers = get("acceptedIssuers");
-
-  if (!Array.isArray(issuers) || issuers.length === 0) {
-    throw new Error("Accepted issuers must be a non-empty array");
-  }
-
-  const deploymentId = nonEmptyString("Deployment id", get("deploymentId"));
-
-  return {
-    deploymentId: hexToBytes("Deployment id", deploymentId, 32),
-    threshold: integerInRange("Threshold", get("threshold"), 1, count),
-    credentialType: nonEmptyString("Credential type", get("credentialType")),
-    phoneClaim: nonEmptyString("Phone claim", get("phoneClaim")),
-    audience: nonEmptyString("Audience", get("audience")),
-    acceptedIssuers: issuers.map((issuer) => nonEmptyString("Accepted issuer", issuer)),
-    statusListKeys: httpsUrl("Status list keys", get("statusListKeys")),
-    lifetimeSeconds: integerInRange(
-      "Lifetime seconds",
-      get("lifetimeSeconds"),
-      SECONDS_PER_DAY + 1,
-      Number.MAX_SAFE_INTEGER
-    ),
-    operators
-  };
 }
 
 /**
@@ -383,31 +225,6 @@ export async function loadOperatorConfig(path: string, environment: Environment 
   }
 
   return parseOperatorConfig(value, environment);
-}
-
-/**
- * Writes a deployment as JSON.
- *
- * @param deployment The deployment.
- * @returns The JSON value.
- */
-export function deploymentToJson(deployment: Deployment): DeploymentJson {
-  return {
-    deploymentId: bytesToHex(deployment.deploymentId),
-    count: deployment.operators.length,
-    threshold: deployment.threshold,
-    credentialType: deployment.credentialType,
-    phoneClaim: deployment.phoneClaim,
-    audience: deployment.audience,
-    acceptedIssuers: [...deployment.acceptedIssuers],
-    statusListKeys: deployment.statusListKeys,
-    lifetimeSeconds: deployment.lifetimeSeconds,
-    operators: deployment.operators.map((entry) => ({
-      index: entry.index,
-      signingKey: pointToHex(entry.signingKey),
-      publicShare: pointToHex(entry.publicShare)
-    }))
-  };
 }
 
 /**

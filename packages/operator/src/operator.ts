@@ -20,18 +20,26 @@
 
 import { credentialTypeId } from "@biglup/twdiw-midnight-contract";
 import {
+  attestationExpiry,
   attestationMessage,
+  bytesToHex,
   combinePartials,
+  type DeploymentJson,
+  deploymentToJson,
   deriveSeed,
+  encodeDleqProof,
+  encodeSignature,
   evaluatePartial,
+  hexToPoint,
+  hexToScalar,
   type PartialEvaluation,
+  pointToHex,
   signAttestation,
   verifyPartial
 } from "@biglup/twdiw-midnight-core";
 import { init } from "@biglup/twdiw-verify";
 
-import { type DeploymentJson, deploymentToJson, type OperatorConfig, SECONDS_PER_DAY } from "./config.js";
-import { bytesToHex, encodeDleqProof, encodeSignature, hexToPoint, hexToScalar, pointToHex } from "./encoding.js";
+import type { OperatorConfig } from "./config.js";
 import { OperatorError } from "./errors.js";
 import type { EncodedPartial, ShareResponse, SignRequest, SignResponse } from "./requests.js";
 import { fetchStatusText, type StatusFetcher } from "./status.js";
@@ -55,20 +63,6 @@ export interface InfoResponse {
   readonly credentialTypeId: string;
   /** The deployment the operator belongs to. */
   readonly deployment: DeploymentJson;
-}
-
-/**
- * Computes the expiry of an attestation: the request time plus the lifetime, rounded down to a whole day in
- * UTC. Every operator computes it from the same request time, which the presentation nonce binds, so the t
- * operators of one request sign the same message. Rounding to a day keeps the expiry from telling when within
- * that day the attestation was made.
- *
- * @param timestamp The validated request time in seconds since the Unix epoch.
- * @param lifetimeSeconds The attestation lifetime in seconds.
- * @returns The expiry in seconds since the Unix epoch.
- */
-export function attestationExpiry(timestamp: number, lifetimeSeconds: number): number {
-  return Math.floor((timestamp + lifetimeSeconds) / SECONDS_PER_DAY) * SECONDS_PER_DAY;
 }
 
 /**

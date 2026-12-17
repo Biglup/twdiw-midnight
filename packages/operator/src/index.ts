@@ -20,7 +20,6 @@
 
 export * from "./cli.js";
 export * from "./config.js";
-export * from "./encoding.js";
 export * from "./errors.js";
 export * from "./keygen.js";
 export * from "./operator.js";

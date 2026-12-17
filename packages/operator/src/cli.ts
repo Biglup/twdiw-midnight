@@ -18,10 +18,10 @@
  * limitations under the License.
  */
 
+import { hexToBytes } from "@biglup/twdiw-midnight-core";
 import { parseArgs } from "node:util";
 
 import { CONFIG_PATH_VARIABLE, type Environment, loadOperatorConfig } from "./config.js";
-import { hexToBytes } from "./encoding.js";
 import { DEALER_WARNING, generateDeployment, writeDeployment } from "./keygen.js";
 import { Operator } from "./operator.js";
 import { type Logger, type RunningServer, startOperatorServer } from "./server.js";

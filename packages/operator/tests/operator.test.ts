@@ -20,17 +20,21 @@
 
 import { credentialTypeId } from "@biglup/twdiw-midnight-contract";
 import {
+  attestationExpiry,
   attestationMessage,
+  bytesToHex,
+  decodeSignature,
   generateHolderSecret,
   holderCommitment,
   nullifier,
+  pointToHex,
   presentationNonce,
+  scalarToHex,
   verifyAttestationSignature
 } from "@biglup/twdiw-midnight-core";
 import { createTestKey, DEFAULT_CREDENTIAL_TYPE, toBase64Url } from "@biglup/twdiw-midnight-fixtures";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { attestationExpiry, bytesToHex, decodeSignature, pointToHex, scalarToHex } from "../src/index.js";
 import {
   APP_CONTEXT,
   attest,
@@ -445,18 +449,5 @@ describe("operator service", () => {
       expect(wrongMethod.status).toBe(405);
       expect(wrongMethod.headers.get("allow")).toBe("POST");
     });
-  });
-});
-
-describe("attestationExpiry", () => {
-  it("rounds the request time plus the lifetime down to a whole day", () => {
-    expect(attestationExpiry(86_400 * 10 + 5, 86_400 * 2)).toBe(86_400 * 12);
-    expect(attestationExpiry(86_400 * 10 - 1, 86_400 * 2)).toBe(86_400 * 11);
-  });
-
-  it("is later than the request time plus the clock skew when the lifetime exceeds one day plus the skew", () => {
-    for (const timestamp of [NOW, NOW + 1, NOW + 86_399]) {
-      expect(attestationExpiry(timestamp, 86_400 + 301)).toBeGreaterThan(timestamp + 300);
-    }
   });
 });

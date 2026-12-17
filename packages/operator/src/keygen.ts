@@ -18,7 +18,13 @@
  * limitations under the License.
  */
 
-import { dealPrfKey, generateSigningKeyPair } from "@biglup/twdiw-midnight-core";
+import {
+  dealPrfKey,
+  type Deployment,
+  deploymentToJson,
+  generateSigningKeyPair,
+  parseDeployment
+} from "@biglup/twdiw-midnight-core";
 import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -26,11 +32,8 @@ import { join } from "node:path";
 import {
   DEFAULT_CLOCK_SKEW_SECONDS,
   DEFAULT_HOST,
-  type Deployment,
-  deploymentToJson,
   type OperatorConfig,
   operatorConfigToJson,
-  parseDeployment,
   parseOperatorConfig
 } from "./config.js";
 

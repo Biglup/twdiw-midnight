@@ -18,15 +18,12 @@
  * limitations under the License.
  */
 
-import {
-  decodePoint,
-  decodeScalar,
-  type DleqProof,
-  encodePoint,
-  encodeScalar,
-  type JubjubPoint,
-  type JubjubSchnorrSignature
-} from "@biglup/twdiw-midnight-core";
+import type { JubjubSchnorrSignature } from "@biglup/twdiw-midnight-contract";
+import type { JubjubPoint } from "@midnight-ntwrk/compact-runtime";
+
+import type { DleqProof } from "./dleq.js";
+import { decodePoint, encodePoint } from "./point.js";
+import { decodeScalar, encodeScalar } from "./scalar.js";
 
 /** Lowercase or uppercase hexadecimal digits, two per byte. */
 const HEX = /^(?:[0-9a-fA-F]{2})*$/;
@@ -54,7 +51,7 @@ export interface EncodedSignature {
  * @returns The hexadecimal text.
  */
 export function bytesToHex(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString("hex");
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /**
@@ -71,7 +68,7 @@ export function hexToBytes(name: string, text: string, length: number): Uint8Arr
     throw new Error(`${name} must be ${String(length)} bytes as hexadecimal digits`);
   }
 
-  return new Uint8Array(Buffer.from(text, "hex"));
+  return Uint8Array.from({ length }, (_, index) => parseInt(text.slice(2 * index, 2 * index + 2), 16));
 }
 
 /**
@@ -134,6 +131,20 @@ export function hexToPoint(name: string, text: string): JubjubPoint {
  */
 export function encodeDleqProof(proof: DleqProof): EncodedDleqProof {
   return { challenge: scalarToHex(proof.challenge), response: scalarToHex(proof.response) };
+}
+
+/**
+ * Decodes a DLEQ proof from JSON.
+ *
+ * @param proof The encoded proof.
+ * @returns The proof.
+ * @throws {Error} If a member is not a valid encoding.
+ */
+export function decodeDleqProof(proof: EncodedDleqProof): DleqProof {
+  return {
+    challenge: hexToScalar("Proof challenge", proof.challenge),
+    response: hexToScalar("Proof response", proof.response)
+  };
 }
 
 /**

@@ -18,6 +18,7 @@
  * limitations under the License.
  */
 
+import { scalarToHex } from "@biglup/twdiw-midnight-core";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -30,7 +31,6 @@ import {
   operatorConfigToJson,
   parseOperatorConfig,
   PORT_VARIABLE,
-  scalarToHex,
   SIGNING_SECRET_KEY_VARIABLE
 } from "../src/index.js";
 import { testDeployment } from "./harness.js";

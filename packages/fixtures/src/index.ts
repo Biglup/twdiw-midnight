@@ -18,13 +18,8 @@
  * limitations under the License.
  */
 
-/**
- * Encodes bytes or a UTF-8 text as base64url without padding, the encoding of every part of
- * an SD-JWT, a disclosure and a key binding JWT.
- *
- * @param input The bytes, or a text that is encoded as UTF-8 first.
- * @returns The base64url text.
- */
-export function toBase64Url(input: Uint8Array | string): string {
-  return Buffer.from(input).toString("base64url");
-}
+export * from "./credential.js";
+export * from "./encoding.js";
+export * from "./keys.js";
+export * from "./presentation.js";
+export * from "./status-list.js";

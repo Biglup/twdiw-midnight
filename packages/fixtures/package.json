@@ -25,5 +25,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
+  },
+  "devDependencies": {
+    "@biglup/twdiw-verify": "file:../../../twdiw-verify/bindings/typescript"
   }
 }

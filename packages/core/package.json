@@ -11,6 +11,7 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
@@ -23,7 +24,12 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "typecheck": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && tsc --noEmit",
+    "test": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && vitest run"
+  },
+  "dependencies": {
+    "@biglup/twdiw-midnight-contract": "0.1.0",
+    "@midnight-ntwrk/compact-runtime": "0.22.0",
+    "@noble/hashes": "2.5.0"
   }
 }

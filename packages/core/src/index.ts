@@ -18,20 +18,16 @@
  * limitations under the License.
  */
 
-/**
- * Joins byte arrays into one, in the order given. Hash inputs and encoded keys are built this way.
- *
- * @param parts The byte arrays to join.
- * @returns A new array with the bytes of every part.
- */
-export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-  let offset = 0;
+export type { JubjubSchnorrSignature } from "@biglup/twdiw-midnight-contract";
+export type { JubjubPoint } from "@midnight-ntwrk/compact-runtime";
 
-  for (const part of parts) {
-    result.set(part, offset);
-    offset += part.length;
-  }
-
-  return result;
-}
+export * from "./attestation.js";
+export * from "./bytes.js";
+export * from "./dealer.js";
+export * from "./dleq.js";
+export * from "./phone.js";
+export * from "./point.js";
+export * from "./prf.js";
+export * from "./scalar.js";
+export * from "./schnorr.js";
+export * from "./shamir.js";

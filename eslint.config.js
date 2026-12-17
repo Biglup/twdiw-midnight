@@ -12,7 +12,10 @@ export default defineConfig(
   {
     languageOptions: {
       parserOptions: {
-        projectService: true,
+        projectService: {
+          allowDefaultProject: ["vitest.config.base.ts"],
+          defaultProject: "tsconfig.base.json"
+        },
         tsconfigRootDir: import.meta.dirname
       }
     }

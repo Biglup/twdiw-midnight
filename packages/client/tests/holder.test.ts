@@ -18,10 +18,11 @@
  * limitations under the License.
  */
 
-import { holderCommitment, presentationNonce } from "@biglup/twdiw-midnight-core";
+import { concatBytes, holderCommitment, presentationNonce } from "@biglup/twdiw-midnight-core";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { describe, expect, it } from "vitest";
 
-import { APP_CONTEXT_TAG, appContext, createHolder } from "../src/index.js";
+import { APP_CONTEXT_TAG, appContext, BINDING_TAG, claimBinding, createHolder } from "../src/index.js";
 
 describe("createHolder", () => {
   it("generates a fresh secret and its commitment", () => {
@@ -67,5 +68,31 @@ describe("appContext", () => {
 
   it("refuses an empty name", () => {
     expect(() => appContext("")).toThrow("must not be empty");
+  });
+});
+
+describe("claimBinding", () => {
+  it("hashes the value under its own tag into 32 bytes", () => {
+    const label = new TextEncoder().encode(BINDING_TAG);
+    const value = "mn_shield-addr_test1example";
+
+    expect(BINDING_TAG).toBe("twdiw-midnight:binding:v1");
+    expect(claimBinding(value)).toEqual(
+      sha256(concatBytes(Uint8Array.of(label.length), label, new TextEncoder().encode(value)))
+    );
+  });
+
+  it("is deterministic and depends on the value", () => {
+    expect(claimBinding("session-1")).toHaveLength(32);
+    expect(claimBinding("session-1")).toEqual(claimBinding("session-1"));
+    expect(claimBinding("session-1")).not.toEqual(claimBinding("session-2"));
+  });
+
+  it("is separated from the app context of the same text", () => {
+    expect(claimBinding("show-2027-03-presale")).not.toEqual(appContext("show-2027-03-presale"));
+  });
+
+  it("refuses an empty value", () => {
+    expect(() => claimBinding("")).toThrow("Binding value must not be empty");
   });
 });

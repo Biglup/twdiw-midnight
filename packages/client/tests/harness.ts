@@ -194,7 +194,7 @@ export async function simulatedContract(
     contract: {
       contractAddress: simulator.address,
       callTx: {
-        prove: async (appContext, validUntil) => {
+        prove: async (appContext, binding, validUntil) => {
           const state = states.get(`${simulator.address}/${PRIVATE_STATE_ID}`);
 
           if (state === undefined) {
@@ -203,7 +203,7 @@ export async function simulatedContract(
 
           simulator.privateState = state;
 
-          const { output } = await simulator.prove(appContext, validUntil, NOW);
+          const { output } = await simulator.prove(appContext, binding, validUntil, NOW);
 
           calls += 1;
 

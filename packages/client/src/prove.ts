@@ -53,10 +53,11 @@ export interface ProvingContract {
      * Calls the prove circuit.
      *
      * @param appContext The 32-byte app context.
+     * @param binding The 32-byte public binding of the claimant.
      * @param validUntil The public time bound in seconds since the Unix epoch.
      * @returns The transaction data.
      */
-    readonly prove: (appContext: Uint8Array, validUntil: bigint) => Promise<ProveCallResult>;
+    readonly prove: (appContext: Uint8Array, binding: Uint8Array, validUntil: bigint) => Promise<ProveCallResult>;
   };
 }
 
@@ -91,6 +92,12 @@ export interface ProveForAppOptions {
   readonly attestation: Attestation;
   /** The 32-byte app context, such as the result of appContext(name). */
   readonly appContext: Uint8Array;
+  /**
+   * The 32-byte public binding of the claimant, such as the result of claimBinding(value) for the address that
+   * receives what the app grants. The contract records it with the nullifier, and the app accepts the nullifier
+   * only for the binding it expects.
+   */
+  readonly binding: Uint8Array;
   /** The deployed contract of the attestation's deployment. */
   readonly contract: ProvingContract;
   /** The providers the contract handle was created with. */
@@ -107,6 +114,8 @@ export interface AppProof {
   readonly nullifier: Uint8Array;
   /** The app context. */
   readonly appContext: Uint8Array;
+  /** The binding the contract recorded with the nullifier. */
+  readonly binding: Uint8Array;
   /** The public time bound of the proof. */
   readonly validUntil: bigint;
   /** The identifier of the transaction. */
@@ -117,15 +126,17 @@ export interface AppProof {
  * Proves to an app that the holder has a valid attestation, once per app context. It chooses a coarse public
  * time bound with proofTimeBound, refuses if the bound is later than the attestation expiry, stores the
  * attestation as the private state the witnesses read, and calls the contract's prove circuit. The contract
- * records the nullifier and refuses a second proof in the same app context.
+ * records the nullifier with the binding and refuses a second proof in the same app context.
  *
- * @param options The attestation, app context, contract handle, providers and private state identifier.
+ * @param options The attestation, app context, binding, contract handle, providers and private state identifier.
  * @returns What the proof made public.
  * @throws {ClientError} ATTESTATION_EXPIRED if the attestation expires before the time bound; ask the
  * operators for a fresh attestation then.
+ * @throws {Error} If the app context or the binding is not 32 bytes long.
  */
 export async function proveForApp(options: ProveForAppOptions): Promise<AppProof> {
   const appContext = assertBytes32("App context", options.appContext);
+  const binding = assertBytes32("Binding", options.binding);
   const now = options.now ?? Math.floor(Date.now() / 1000);
   const validUntil = proofTimeBound(BigInt(now));
 
@@ -140,11 +151,12 @@ export async function proveForApp(options: ProveForAppOptions): Promise<AppProof
     .forContract(options.contract.contractAddress)
     .set(options.privateStateId, witnessesFor(options.attestation));
 
-  const result = await options.contract.callTx.prove(appContext, validUntil);
+  const result = await options.contract.callTx.prove(appContext, binding, validUntil);
 
   return {
     nullifier: result.private.result.nullifier,
     appContext: result.private.result.appContext,
+    binding: result.private.result.binding,
     validUntil,
     txId: result.public.txId
   };

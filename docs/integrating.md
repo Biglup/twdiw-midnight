@@ -87,6 +87,30 @@ The demo keeps it in local storage, which any script on the page's origin can re
 An attestation is valid until its expiry, the request time plus the deployment's lifetime rounded down to a whole day.
 `attestation.expiry` is a bigint in seconds since the Unix epoch. After it, the holder presents the card again.
 
+## Bindings
+
+A nullifier is public, so the app must not accept it from whoever reports it first. Each proof carries a binding, 32
+public bytes that tie it to its claimant, and the contract records the binding next to the nullifier. The app chooses or
+knows the binding, the user proves with it, and the app accepts a reported nullifier only if the ledger maps it to that
+binding. Good bindings are values the app can check on its own side:
+
+- the address that receives what the app grants, such as the user's shielded address
+- a session id the app issued to the user before the proof
+
+`claimBinding` hashes such a value to 32 bytes under its own domain tag, so it never equals an app context of the same
+text:
+
+```ts
+import { claimBinding } from "@biglup/twdiw-midnight-client";
+
+const binding = claimBinding(shieldedAddress);
+```
+
+The binding does not change the nullifier. A second proof in the same app context is refused with `Nullifier already
+used` whatever its binding, and the first binding stays recorded. Any other 32 bytes the app and the user agree on work
+as a binding too. The binding is public and the same binding in several app contexts links those proofs, so an app
+that wants unlinkable proofs uses a fresh session id for each.
+
 ## Proving
 
 Proving needs a connected wallet and the Midnight.js providers. In a browser the wallet comes from the DApp connector;
@@ -94,7 +118,7 @@ on a server or a script the repository's deploy module builds the providers for 
 holder first attaches to the deployed contract, then calls `proveForApp`:
 
 ```ts
-import { appContext, proveForApp, witnessesFor } from "@biglup/twdiw-midnight-client";
+import { appContext, claimBinding, proveForApp, witnessesFor } from "@biglup/twdiw-midnight-client";
 import { findHolderContract } from "@biglup/twdiw-midnight-contract/deploy";
 
 const privateStateId = "holder";
@@ -102,6 +126,7 @@ const contract = await findHolderContract(providers, contractAddress, privateSta
 const proof = await proveForApp({
   attestation,
   appContext: appContext("show-2027-03-presale"),
+  binding: claimBinding(sessionId),
   contract,
   providers,
   privateStateId
@@ -109,19 +134,21 @@ const proof = await proveForApp({
 ```
 
 `proveForApp` chooses the public time bound, which is the current time rounded up to the next hour plus one hour, hands
-the attestation to the circuit, and submits the transaction. It returns:
+the attestation to the circuit, and submits the transaction. It refuses an app context or a binding that is not 32 bytes
+long. It returns:
 
 | Member | Meaning |
 |--------|---------|
 | `nullifier` | The 32-byte nullifier the contract recorded. |
 | `appContext` | The app context the nullifier was computed for. |
+| `binding` | The binding the contract recorded with the nullifier. |
 | `validUntil` | The public time bound of the proof, in seconds. |
 | `txId` | The identifier of the transaction. |
 
 The circuit checks that at least `t` distinct listed operators signed the attestation, that the holder knows the secret
 behind the commitment, that the time bound is not later than the attestation's expiry and is still ahead of the block
 time, and that the nullifier is new. Signatures, seed and expiry stay private. The only public data are the nullifier,
-the app context and the time bound.
+the app context, the binding and the time bound.
 
 A proof takes a few seconds at the proof server and about twenty seconds with balancing, submission and finality on the
 local network. The measurements are in [local-network.md](local-network.md).
@@ -160,24 +187,31 @@ Error messages are fixed text. They never hold a phone number or a presentation.
 The contract's public state is read from the indexer. `readLedger` gives the typed state:
 
 ```ts
+import { claimBinding } from "@biglup/twdiw-midnight-client";
+import { isClaimedBy, nullifierBinding } from "@biglup/twdiw-midnight-contract";
 import { readLedger } from "@biglup/twdiw-midnight-contract/deploy";
 
 const state = await readLedger(providers, contractAddress);
 
-state.nullifiers.member(proof.nullifier);
+isClaimedBy(state, reportedNullifier, claimBinding(sessionId));
+nullifierBinding(state, reportedNullifier);
 state.nullifiers.size();
 ```
 
-The state holds the sealed `operatorKeys`, `operatorCount`, `threshold`, `credentialType` and `deploymentId`, and the set
-`nullifiers`. Before trusting a contract address, compare the sealed values with the deployment's published
-`deployment.json`: the operator keys, n, t and the deployment identifier, and that the credential type is the hash of the
-expected name (`credentialTypeId`).
+The state holds the sealed `operatorKeys`, `operatorCount`, `threshold`, `credentialType` and `deploymentId`, and the
+map `nullifiers` from each used nullifier to its binding. `isClaimedBy` tells whether the ledger maps a nullifier to the
+given binding, and `nullifierBinding` returns the recorded binding, or `undefined` for a nullifier that was never used.
+Before trusting a contract address, compare the sealed values with the deployment's published `deployment.json`: the
+operator keys, n, t and the deployment identifier, and that the credential type is the hash of the expected name
+(`credentialTypeId`).
 
 An app that needs to know that a user took part reads their nullifier. Keep in mind what the nullifier is:
 
 - It is public. Everyone can read it from the chain, so it is not a password. An app that uses it to give something to
-  a user should have the user prove first and report the nullifier right after, and then record which user it was given
-  to. Another person who sees the transaction could report it too.
+  a user accepts it only through the binding: the app chooses or knows the binding, for example the user's address or
+  its own session id for the user, the user proves with it, and the app accepts the reported nullifier only if the
+  ledger maps it to that binding. Another person who sees the transaction can report the nullifier, but not under their
+  own binding.
 - It is the same for the same phone number in the same app context, and unlinkable between app contexts, apps and deployments.
 - The app learns that a valid card was used once for its context. It does not learn the number, and not which
   attestation or which operators signed.

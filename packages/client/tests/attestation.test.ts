@@ -40,6 +40,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   appContext,
   type Attestation,
+  claimBinding,
   ClientError,
   createHolder,
   fetchOperatorSet,
@@ -262,6 +263,7 @@ describe("requestAttestation", () => {
     const options = {
       attestation,
       appContext: context,
+      binding: claimBinding("session-1"),
       contract,
       providers,
       privateStateId: PRIVATE_STATE_ID,
@@ -271,9 +273,13 @@ describe("requestAttestation", () => {
 
     expect(proof.nullifier).toEqual(nullifier(generated.deployment.deploymentId, attestation.seed, context));
     expect(proof.appContext).toEqual(context);
+    expect(proof.binding).toEqual(claimBinding("session-1"));
     expect(proof.txId).toBe("tx-1");
     expect(states.size).toBe(1);
     await expect(proveForApp(options)).rejects.toThrow("Nullifier already used");
+    await expect(proveForApp({ ...options, binding: claimBinding("session-2") })).rejects.toThrow(
+      "Nullifier already used"
+    );
 
     const other = await proveForApp({ ...options, appContext: appContext("show-2027-03-presale") });
 

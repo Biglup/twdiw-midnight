@@ -38,14 +38,16 @@ Version 1: the key is dealt by a trusted dealer, the operator CLI's keygen, whic
 
 ## Proving to an app
 
-The contract holds the operator keys, `t`, the accepted credential type and, per app context, a set of used nullifiers. The circuit takes as private inputs `holderSecret`, `seed`, `expiry` and the signatures, and checks:
+The contract holds the operator keys, `t`, the accepted credential type and the used nullifiers, each mapped to the binding of the proof that recorded it. The circuit takes as public inputs the `appContext`, a `binding` and a time bound `validUntil`, and as private inputs `holderSecret`, `seed`, `expiry` and the signatures, and checks:
 
 - at least `t` valid signatures over `m` from distinct listed operators
 - `holderCommitment` matches `holderSecret`
 - a public time bound `validUntil`, chosen by the holder near proving time, is not later than `expiry` and is later than the current block time
 - `nullifier = persistentHash(domain, deploymentId, seed, appContext)` is not in the used set
 
-It inserts the nullifier and discloses only the nullifier, the app context and the time bound. Signatures, seed and expiry stay private, so proofs for different apps cannot be linked. The expiry is compared against the bound instead of the block time because a block time check would publish the exact expiry, which is the same in every proof made from one attestation. Holders round the bound to a coarse value, such as the next hour plus one hour, so it reveals only roughly when the proof was made.
+It records the nullifier with the binding and discloses only the nullifier, the app context, the binding and the time bound. Signatures, seed and expiry stay private, so proofs for different apps cannot be linked through them. The binding is public too, so proofs made under the same binding, such as one wallet address, can be linked; a fresh binding for each app context avoids that. The expiry is compared against the bound instead of the block time because a block time check would publish the exact expiry, which is the same in every proof made from one attestation. Holders round the bound to a coarse value, such as the next hour plus one hour, so it reveals only roughly when the proof was made.
+
+The binding ties a proof to its claimant. It is a 32-byte value the claimant chooses with the app, such as a hash of the address that receives what the app grants or a session id the app issued. It does not change the nullifier. Since the nullifier is public, anyone who sees it on chain could report it to the app as their own; the app instead accepts a reported nullifier only if the ledger maps it to the binding it expects. A copied proof cannot be reported under another binding, and a second proof under another binding is refused because the nullifier is already used.
 
 ## Threats
 
@@ -55,7 +57,7 @@ It inserts the nullifier and discloses only the nullifier, the app context and t
 | Fewer than `t` operators colluding | Same as above |
 | `t` or more operators colluding | Can create fake attestations and can recover phone numbers by brute force. Operators must be independent of each other |
 | Operator sees the presentation | Sees the phone number while checking, as any verifier does. Must not store it |
-| Observer of the chain | Sees unlinkable nullifiers only |
+| Observer of the chain | Sees nullifiers, which cannot be linked to each other, and the bindings, which link the proofs that reuse one. Cannot claim a holder's nullifier, which the ledger maps to the holder's binding |
 | Apps comparing records | Different nullifier per deployment and app context |
 | Holder claims twice | Same number gives the same seed and the same nullifier |
 | Holder reissues the card | Same number, same seed. Uniqueness does not depend on the holder key |

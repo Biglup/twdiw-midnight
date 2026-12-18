@@ -24,7 +24,7 @@ The full design is in [DESIGN.md](DESIGN.md). In short:
 | Fewer than `t` operators colluding | Same as above |
 | `t` or more operators colluding | Can create fake attestations and can recover phone numbers by brute force. Operators must be independent of each other |
 | An operator sees the presentation | Sees the phone number while checking, as any verifier does. It must not store it |
-| An observer of the chain | Sees unlinkable nullifiers only |
+| An observer of the chain | Sees nullifiers, which cannot be linked to each other, and the bindings, which link the proofs that reuse one. Cannot claim a holder's nullifier, which the ledger maps to the holder's binding |
 | Apps comparing records | Each deployment and app context has its own nullifier |
 | A holder claims twice | The same number gives the same seed and the same nullifier, so the contract refuses it |
 | A holder reissues the card | Same number, same seed. Uniqueness does not depend on the holder key |

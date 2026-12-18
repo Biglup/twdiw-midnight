@@ -13,10 +13,11 @@ per holder, such as a fair pre-sale for a show. The labels are in Traditional Ch
    code. The holder scans it with the Digital Identity Wallet and consents. The page collects the presentation,
    asks the operators for an attestation, keeps it on the device and shows "Verified, valid until" its expiry. An
    attestation kept from an earlier visit is shown as verified again while it is valid.
-3. **Join.** The page proves the attestation to the pre-sale contract in the app context
-   `show-2027-03-presale`. The contract records the nullifier, which is different for every app context. A
-   second attempt in the same app context is refused by the contract with `Nullifier already used`, and the page
-   shows "Already registered" instead of an error.
+3. **Join.** The page proves the attestation to the pre-sale contract in the app context `show-2027-03-presale`, bound
+   to the connected wallet: the binding is `claimBinding` of the wallet's shielded address. The contract records the
+   nullifier, which is different for every app context, with that binding, so the organiser can accept the registration
+   only for that address. A second attempt in the same app context is refused by the contract with `Nullifier already
+   used`, and the page shows "Already registered" instead of an error.
 
 The last panel of the page states what each party learned: the holder's device, the relay, the operators, the
 blockchain and contract, and the pre-sale organiser.

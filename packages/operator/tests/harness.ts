@@ -75,6 +75,9 @@ export const LIFETIME_SECONDS = 30 * 86_400;
 /** The app context of test proofs. */
 export const APP_CONTEXT = new TextEncoder().encode("faucet-2027-week-12".padEnd(32, "\0"));
 
+/** The binding of the claimant the tests prove with. */
+export const BINDING = new Uint8Array(32).fill(5);
+
 /**
  * Generates a test deployment that accepts the fixture issuer.
  *
@@ -359,7 +362,7 @@ export async function proveWithContract(
       signatures
     }
   );
-  const { output } = await simulator.prove(APP_CONTEXT, proofTimeBound(BigInt(NOW)), NOW);
+  const { output } = await simulator.prove(APP_CONTEXT, BINDING, proofTimeBound(BigInt(NOW)), NOW);
 
   return output.nullifier;
 }

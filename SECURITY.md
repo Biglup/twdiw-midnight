@@ -60,7 +60,8 @@ These are known and documented, not bugs to report:
   page are kept in the browser's local storage, where any script on the page's origin can read them. See
   [docs/demo.md](docs/demo.md).
 - **Unconfirmed card details.** The credential type, the phone claim name and the issuer values of the real card are
-  assumptions until confirmed.
+  assumptions until confirmed. So is the expectation that the issuer serves its status lists from the same origin as
+  its key set.
 
 ## Neutral use
 

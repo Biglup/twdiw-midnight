@@ -98,7 +98,7 @@ Every operator of a deployment, the relay and the holders must use the same depl
 | `phoneClaim` | The name of the claim that holds the phone number. |
 | `audience` | The audience every presentation must be made for. |
 | `acceptedIssuers` | The DIDs of the issuers whose credentials are accepted. At least one. |
-| `statusListKeys` | The HTTPS address of the key set that the issuer's status lists are signed with. |
+| `statusListKeys` | The HTTPS address of the key set that the issuer's status lists are signed with. Status lists must be on its origin. |
 | `lifetimeSeconds` | How long an attestation lasts. The expiry is the request time plus this, rounded down to a whole day. |
 | `operators` | The signing public key and the public PRF share of each operator, in index order. |
 

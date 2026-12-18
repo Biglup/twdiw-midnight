@@ -59,10 +59,10 @@ npm run operator -- keygen --n 3 --t 2 --out /absolute/path/deployment \
 |--------|---------|---------|
 | `--n` | Required | The number of operators. |
 | `--t` | Required | The threshold. |
-| `--out` | Required | The directory to write to. Created if missing. Existing files are never overwritten. |
+| `--out` | Required | The directory to write to. Created if missing. Existing files are never overwritten: if any output file exists, nothing is written. |
 | `--issuer` | Required | The DID of an accepted issuer. Repeat the option for more than one. |
 | `--audience` | Required | The audience every presentation must be made for, the relay's `client_id`. |
-| `--status-keys` | Required | The HTTPS address of the key set the issuer's status lists are signed with. |
+| `--status-keys` | Required | The HTTPS address of the key set the issuer's status lists are signed with. The status lists that credentials name must be on the same origin as this address. |
 | `--credential-type` | `MobilePhoneNumberCard` | The credential type name. |
 | `--phone-claim` | `mobile_number` | The name of the claim that holds the phone number. |
 | `--lifetime` | 2592000 | The attestation lifetime in seconds, 30 days. |
@@ -73,7 +73,8 @@ npm run operator -- keygen --n 3 --t 2 --out /absolute/path/deployment \
 The credential type and the phone claim name of the real card have not been confirmed, so their defaults are
 assumptions. So are the accepted issuer and the status list key set: take all four from the issuer's published
 information and the cards in use, and pass them explicitly. A deployment with a wrong value refuses every real
-presentation.
+presentation. Operators also refuse a presentation whose status list is not on the same origin (scheme, host and port)
+as the key set address, so choose a key set on the origin that serves the issuer's status lists.
 
 Keygen writes into the directory:
 

@@ -1,5 +1,5 @@
 /**
- * \file twdiw-midnight.simulator.ts
+ * \file simulator.ts
  *
  * \author angel.castillo
  *
@@ -44,7 +44,7 @@ import {
   type ProofOutput,
   pureCircuits,
   witnesses
-} from "../src/index.js";
+} from "./index.js";
 
 /** A test-only operator signing key pair. */
 export interface OperatorKeyPair {

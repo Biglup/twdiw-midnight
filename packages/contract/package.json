@@ -27,6 +27,11 @@
       "source": "./src/deploy-cli.ts",
       "types": "./dist/deploy-cli.d.ts",
       "default": "./dist/deploy-cli.js"
+    },
+    "./simulator": {
+      "source": "./src/simulator.ts",
+      "types": "./dist/simulator.d.ts",
+      "default": "./dist/simulator.js"
     }
   },
   "files": [

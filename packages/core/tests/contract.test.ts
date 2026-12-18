@@ -26,9 +26,9 @@ import {
   operatorSlots,
   proofTimeBound
 } from "@biglup/twdiw-midnight-contract";
+import { type DeploymentParameters, TwdiwMidnightSimulator } from "@biglup/twdiw-midnight-contract/simulator";
 import { describe, expect, it } from "vitest";
 
-import { type DeploymentParameters, TwdiwMidnightSimulator } from "../../contract/tests/twdiw-midnight.simulator.js";
 import {
   attestationMessage,
   dealPrfKey,

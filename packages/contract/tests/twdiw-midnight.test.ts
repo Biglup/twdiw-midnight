@@ -47,7 +47,7 @@ import {
   randomBytes32,
   signAttestation,
   TwdiwMidnightSimulator
-} from "./twdiw-midnight.simulator.js";
+} from "../src/simulator.js";
 
 const NOW = 1_800_000_000;
 const EXPIRY = BigInt(NOW + 30 * 24 * 60 * 60);

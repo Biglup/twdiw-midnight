@@ -19,6 +19,7 @@
  */
 
 import { credentialTypeId, MAX_OPERATORS, operatorSlots, proofTimeBound } from "@biglup/twdiw-midnight-contract";
+import { TwdiwMidnightSimulator } from "@biglup/twdiw-midnight-contract/simulator";
 import {
   bytesToHex,
   decodeSignature,
@@ -40,7 +41,6 @@ import {
   TEST_ISSUER_KEY
 } from "@biglup/twdiw-midnight-fixtures";
 
-import { TwdiwMidnightSimulator } from "../../contract/tests/twdiw-midnight.simulator.js";
 import {
   clientIdOf,
   type GeneratedDeployment,

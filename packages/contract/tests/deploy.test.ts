@@ -27,7 +27,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ConstructorParameters, LOCAL_DEV_SEED, LOCAL_NETWORK, type NetworkEndpoints } from "../src/deploy.js";
 import { DEPLOYER_SEED_VARIABLE, runDeployCli, USAGE } from "../src/deploy-cli.js";
 import { parseDeploymentFile } from "../src/deploy-file.js";
-import { generateOperatorKeyPair } from "./twdiw-midnight.simulator.js";
+import { generateOperatorKeyPair } from "../src/simulator.js";
 
 const DEPLOYMENT_ID = "ab".repeat(32);
 const KEYS = Array.from({ length: 3 }, () => generateOperatorKeyPair().publicKey);

@@ -18,7 +18,7 @@
  * limitations under the License.
  */
 
-import { nullifier, parseDeployment, scalarToHex } from "@biglup/twdiw-midnight-core";
+import { bytesToHex, deploymentDigest, nullifier, parseDeployment, scalarToHex } from "@biglup/twdiw-midnight-core";
 import { TEST_ISSUER_KEY } from "@biglup/twdiw-midnight-fixtures";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -264,5 +264,38 @@ describe("keygen", () => {
   it("refuses an unknown command or a missing configuration", async () => {
     await expect(runCli(["help"], capture().context)).rejects.toThrow("Usage");
     await expect(runCli(["start"], capture().context)).rejects.toThrow("--config");
+  });
+});
+
+describe("digest", () => {
+  let directory: string;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "twdiw-midnight-digest-"));
+  });
+
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it("prints the digest of the deployment file keygen wrote as one line of hexadecimal digits", async () => {
+    await runCli(keygenArgs(directory, 3, 2), capture().context);
+
+    const deployment = parseDeployment(JSON.parse(await readFile(join(directory, DEPLOYMENT_FILE), "utf8")));
+    const run = capture({}, directory);
+
+    await expect(runCli(["digest", "--deployment", DEPLOYMENT_FILE], run.context)).resolves.toBeUndefined();
+    expect(run.stdout).toEqual([bytesToHex(deploymentDigest(deployment)) + "\n"]);
+    expect(run.stdout[0]).toMatch(/^[0-9a-f]{64}\n$/);
+    expect(run.stderr).toEqual([]);
+  });
+
+  it("refuses a missing option or an invalid deployment file", async () => {
+    const path = join(directory, DEPLOYMENT_FILE);
+
+    await writeFile(path, JSON.stringify({ count: 1 }));
+
+    await expect(runCli(["digest"], capture().context)).rejects.toThrow("--deployment is required");
+    await expect(runCli(["digest", "--deployment", path], capture().context)).rejects.toThrow("operators");
   });
 });

@@ -41,6 +41,8 @@ export interface DemoConfig {
   readonly contractAddress: string;
   /** The base addresses of the operators of the deployment. */
   readonly operatorUrls: readonly string[];
+  /** The digest of the published deployment as 64 hexadecimal digits, the deployment the page trusts. */
+  readonly deploymentDigest: string;
   /** The base address of the presentation relay. */
   readonly relayUrl: string;
   /** The base address that serves the compiled circuit keys of the contract. */
@@ -107,6 +109,7 @@ function absoluteAddress(name: string, value: string, origin: string): string {
 export function parseDemoConfig(environment: DemoEnvironment, origin: string): DemoConfig {
   const network = required(environment, "VITE_NETWORK");
   const contractAddress = required(environment, "VITE_CONTRACT_ADDRESS");
+  const deploymentDigest = required(environment, "VITE_DEPLOYMENT_DIGEST");
   const operators = required(environment, "VITE_OPERATOR_URLS")
     .split(",")
     .map((entry) => entry.trim())
@@ -120,6 +123,10 @@ export function parseDemoConfig(environment: DemoEnvironment, origin: string): D
     throw new Error("VITE_CONTRACT_ADDRESS must be hexadecimal digits");
   }
 
+  if (!/^[0-9a-f]{64}$/i.test(deploymentDigest)) {
+    throw new Error("VITE_DEPLOYMENT_DIGEST must be 64 hexadecimal digits");
+  }
+
   if (operators.length === 0) {
     throw new Error("VITE_OPERATOR_URLS must list at least one operator");
   }
@@ -128,6 +135,7 @@ export function parseDemoConfig(environment: DemoEnvironment, origin: string): D
     network: network as DemoNetwork,
     contractAddress,
     operatorUrls: operators.map((entry) => absoluteAddress("VITE_OPERATOR_URLS", entry, origin)),
+    deploymentDigest,
     relayUrl: absoluteAddress("VITE_RELAY_URL", required(environment, "VITE_RELAY_URL"), origin),
     zkConfigUrl: absoluteAddress("VITE_ZK_CONFIG_URL", required(environment, "VITE_ZK_CONFIG_URL"), origin),
     appContextName: environment["VITE_APP_CONTEXT"]?.trim() || DEFAULT_APP_CONTEXT_NAME,

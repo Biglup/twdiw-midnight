@@ -20,11 +20,16 @@
 
 import { MAX_OPERATORS } from "@biglup/twdiw-midnight-contract";
 import type { JubjubPoint } from "@midnight-ntwrk/compact-runtime";
+import { sha256 } from "@noble/hashes/sha2.js";
 
+import { concatBytes } from "./bytes.js";
 import { bytesToHex, hexToBytes, hexToPoint, pointToHex } from "./encoding.js";
 
 /** Seconds in a day, the granularity of attestation expiries. */
 export const SECONDS_PER_DAY = 86_400;
+
+/** Domain tag of the deployment digest. */
+export const DEPLOYMENT_DIGEST_TAG = "twdiw-midnight:deployment:v1";
 
 /** The public values of one operator of a deployment. */
 export interface OperatorEntry {
@@ -241,7 +246,9 @@ export function parseDeployment(value: unknown): Deployment {
 }
 
 /**
- * Writes a deployment as JSON.
+ * Writes a deployment as JSON. This is also the canonical form of a deployment: the members are always written in
+ * the same order, the identifier and the points as lowercase hexadecimal digits, and n is the number of operators
+ * listed, so two deployments with the same values give the same text under JSON.stringify.
  *
  * @param deployment The deployment.
  * @returns The JSON value.
@@ -263,6 +270,24 @@ export function deploymentToJson(deployment: Deployment): DeploymentJson {
       publicShare: pointToHex(entry.publicShare)
     }))
   };
+}
+
+/**
+ * Computes the digest that pins a whole public deployment, its identifier, threshold, settings and every operator's
+ * signing key and public share: SHA-256(len(tag) || tag || canonical), with the tag {@link DEPLOYMENT_DIGEST_TAG},
+ * its length in one byte, and the UTF-8 of JSON.stringify of {@link deploymentToJson}. The deployer publishes it,
+ * and a client that is given it trusts only operators that report a deployment with the same digest.
+ *
+ * @param deployment The deployment.
+ * @returns The 32-byte digest.
+ */
+export function deploymentDigest(deployment: Deployment): Uint8Array {
+  const encoder = new TextEncoder();
+  const label = encoder.encode(DEPLOYMENT_DIGEST_TAG);
+
+  return sha256(
+    concatBytes(Uint8Array.of(label.length), label, encoder.encode(JSON.stringify(deploymentToJson(deployment))))
+  );
 }
 
 /**

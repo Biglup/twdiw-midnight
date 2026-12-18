@@ -86,6 +86,7 @@ const CONFIG = parseDemoConfig(
     VITE_NETWORK: "preprod",
     VITE_CONTRACT_ADDRESS: "ab".repeat(32),
     VITE_OPERATOR_URLS: "https://one.example",
+    VITE_DEPLOYMENT_DIGEST: "cd".repeat(32),
     VITE_RELAY_URL: "https://relay.example",
     VITE_ZK_CONFIG_URL: "https://keys.example"
   },

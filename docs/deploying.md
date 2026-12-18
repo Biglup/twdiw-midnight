@@ -87,6 +87,20 @@ Keygen writes into the directory:
 
 It prints their paths, and a warning about the dealer on standard error. No key is ever printed.
 
+### The deployment digest
+
+Clients do not take the deployment from the operators on trust. They pin its digest: SHA-256 over a domain tag and
+the canonical JSON of `deployment.json`, which covers every member of the file, every operator's signing key and
+public share included. A client skips any operator that reports a deployment with another digest. Compute it from the
+public file:
+
+```sh
+npm run operator -- digest --deployment /absolute/path/deployment/deployment.json
+```
+
+The command checks the file and prints the digest as one line of 64 hexadecimal digits. Anyone with the file gets the
+same value, so holders, apps and operators can check it on their own.
+
 ### Keygen is a trusted dealer
 
 Version 1 has no distributed key generation. Keygen is a single process that generates the whole PRF key and every
@@ -139,13 +153,15 @@ key in memory only and drops it when it exits, so nobody can change the contract
 
 After deploying:
 
-1. Give the contract address to every app that uses the deployment, and publish `deployment.json` next to it.
+1. Give the contract address and the deployment digest to every app that uses the deployment, and publish both with
+   `deployment.json`. Apps pin the digest as the client's `expectedDeployment`; without it they cannot obtain
+   attestations.
 2. Start the operators and the relay with their files, as in [operators.md](operators.md).
 3. Check the deployment from the outside. Read the contract state back with `readLedger` (see
    [integrating.md](integrating.md)) and compare its `operatorCount`, `threshold`, `operatorKeys` and `deploymentId`
    with `deployment.json`. The contract always holds seven `operatorKeys` slots and those after n are padded with the
    identity point, so compare only the first n. Ask each operator for `/v1/info` and compare its deployment with the
-   file.
+   file, or its digest with the published one.
 
 ## Rotation is not supported
 

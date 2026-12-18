@@ -25,9 +25,11 @@ import {
   bytesToHex,
   dealPrfKey,
   type Deployment,
+  deploymentDigest,
   type DeploymentJson,
   deploymentToJson,
   generateSigningKeyPair,
+  type OperatorEntry,
   parseDeployment,
   pointToHex,
   SECONDS_PER_DAY
@@ -107,6 +109,45 @@ describe("parseDeployment", () => {
         })
       )
     ).toThrow("public share");
+  });
+});
+
+describe("deploymentDigest", () => {
+  it("is the same for a deployment read back from its JSON", () => {
+    const deployment = sampleDeployment();
+
+    expect(deploymentDigest(parseDeployment(JSON.parse(JSON.stringify(deploymentToJson(deployment)))))).toEqual(
+      deploymentDigest(deployment)
+    );
+  });
+
+  it("changes when any member changes", () => {
+    const deployment = sampleDeployment();
+    const reference = bytesToHex(deploymentDigest(deployment));
+    const [first, second, third] = deployment.operators as [OperatorEntry, OperatorEntry, OperatorEntry];
+    const changed: Deployment[] = [
+      { ...deployment, deploymentId: new Uint8Array(32).fill(8) },
+      { ...deployment, threshold: 3 },
+      { ...deployment, credentialType: "OtherCard" },
+      { ...deployment, phoneClaim: "other_claim" },
+      { ...deployment, audience: "https://other.example" },
+      { ...deployment, acceptedIssuers: ["did:key:other"] },
+      { ...deployment, statusListKeys: "https://other.example/api/keys" },
+      { ...deployment, lifetimeSeconds: deployment.lifetimeSeconds + 1 },
+      { ...deployment, operators: deployment.operators.slice(0, 2) },
+      {
+        ...deployment,
+        operators: [{ ...first, signingKey: generateSigningKeyPair().publicKey }, second, third]
+      },
+      {
+        ...deployment,
+        operators: [first, second, { ...third, publicShare: first.publicShare }]
+      }
+    ];
+
+    for (const other of changed) {
+      expect(bytesToHex(deploymentDigest(other))).not.toBe(reference);
+    }
   });
 });
 

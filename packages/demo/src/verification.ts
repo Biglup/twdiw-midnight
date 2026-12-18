@@ -44,7 +44,8 @@ export interface VerificationOptions {
 
 /**
  * Builds the verification half of the page services: it opens sessions at the relay and asks the configured
- * operators for attestations, and it keeps the attestation on the device. A new holder secret is made for
+ * operators for attestations, trusting only those that report the configured deployment digest, and it keeps
+ * the attestation on the device. A new holder secret is made for
  * every session, so a session never reuses an earlier attestation's commitment.
  *
  * @param config The page configuration.
@@ -56,6 +57,11 @@ export function createVerificationServices(
   options: VerificationOptions
 ): Pick<DemoServices, "beginVerification" | "restoreAttestation"> {
   const fetchOptions = options.fetch === undefined ? {} : { fetch: options.fetch };
+  const operatorOptions = {
+    operators: config.operatorUrls,
+    expectedDeployment: config.deploymentDigest,
+    ...fetchOptions
+  };
 
   return {
     beginVerification: async (signal): Promise<VerificationSession> => {
@@ -71,7 +77,7 @@ export function createVerificationServices(
         expiresAt: session.expiresAt,
         waitForPresentation: session.waitForPresentation,
         describeRequest: async () => {
-          const { deployment } = await fetchOperatorSet({ operators: config.operatorUrls, ...fetchOptions });
+          const { deployment } = await fetchOperatorSet(operatorOptions);
 
           return {
             nonce: holder.nonceFor(deployment.deploymentId, session.timestamp),
@@ -80,11 +86,10 @@ export function createVerificationServices(
         },
         attest: async (presentation) => {
           const attestation = await requestAttestation({
-            operators: config.operatorUrls,
+            ...operatorOptions,
             holder,
             presentation,
-            timestamp: session.timestamp,
-            ...fetchOptions
+            timestamp: session.timestamp
           });
 
           await options.store.save(attestation);
@@ -94,7 +99,7 @@ export function createVerificationServices(
       };
     },
     restoreAttestation: async (): Promise<Attestation | undefined> => {
-      const { deployment } = await fetchOperatorSet({ operators: config.operatorUrls, ...fetchOptions });
+      const { deployment } = await fetchOperatorSet(operatorOptions);
       const attestation = await options.store.load(deployment.deploymentId);
 
       return attestation !== undefined && proofTimeBound(BigInt(options.now())) <= attestation.expiry

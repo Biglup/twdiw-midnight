@@ -23,8 +23,12 @@ import {
   attestationExpiry,
   attestationMessage,
   bytesToHex,
+  deploymentDigest,
+  type DeploymentJson,
   generateEncryptionKeyPair,
+  generateSigningKeyPair,
   nullifier,
+  pointToHex,
   scalarToHex,
   verifyAttestationSignature
 } from "@biglup/twdiw-midnight-core";
@@ -60,6 +64,7 @@ import {
 } from "./harness.js";
 
 const generated = testDeployment(3, 2);
+const expectedDeployment = bytesToHex(deploymentDigest(generated.deployment));
 const status = new StatusFixtures();
 let running: RunningOperators;
 let urls: string[];
@@ -105,6 +110,7 @@ async function attestNewHolder(tampers: readonly Tamper[] = [], unreachable: rea
   const reported: OperatorFailure[] = [];
   const attestation = await requestAttestation({
     operators: urls,
+    expectedDeployment,
     holder,
     presentation: presentationFor(generated, holder),
     timestamp: NOW,
@@ -147,7 +153,7 @@ async function clientError(promise: Promise<unknown>): Promise<ClientError> {
 
 describe("fetchOperatorSet", () => {
   it("returns the deployment every operator reports", async () => {
-    const set = await fetchOperatorSet({ operators: urls });
+    const set = await fetchOperatorSet({ operators: urls, expectedDeployment });
 
     expect(bytesToHex(set.deployment.deploymentId)).toBe(bytesToHex(generated.deployment.deploymentId));
     expect(set.endpoints).toEqual(urls.map((address, position) => ({ url: address, index: position + 1 })));
@@ -156,35 +162,23 @@ describe("fetchOperatorSet", () => {
 
   it("skips an operator that never answers and keeps the others", async () => {
     const { fetch } = recordingFetch([], [], [url(3) + "/v1/info"]);
-    const set = await fetchOperatorSet({ operators: urls, fetch, timeoutMs: 200 });
+    const set = await fetchOperatorSet({ operators: urls, expectedDeployment, fetch, timeoutMs: 200 });
 
     expect(set.endpoints.map((endpoint) => endpoint.index)).toEqual([1, 2]);
     expect(set.failures).toEqual([{ url: url(3), stage: "info", reason: "TIMEOUT" }]);
   });
 
-  it("stops when operators report different deployments", async () => {
-    const { fetch } = recordingFetch([
-      {
-        url: url(2),
-        path: "/v1/info",
-        change: (body) => ({ ...body, deployment: { ...(body["deployment"] as object), lifetimeSeconds: 99 * 86_400 } })
-      }
-    ]);
-    const error = await clientError(fetchOperatorSet({ operators: urls, fetch }));
-
-    expect(error.code).toBe("DEPLOYMENT_MISMATCH");
-    expect(error.failures).toContainEqual({ url: url(2), stage: "info", reason: "DEPLOYMENT_MISMATCH" });
-  });
-
   it("stops when two operators claim the same index", async () => {
     const { fetch } = recordingFetch([{ url: url(3), path: "/v1/info", change: (body) => ({ ...body, index: 1 }) }]);
 
-    expect((await clientError(fetchOperatorSet({ operators: urls, fetch }))).code).toBe("DEPLOYMENT_MISMATCH");
+    expect((await clientError(fetchOperatorSet({ operators: urls, expectedDeployment, fetch }))).code).toBe(
+      "DEPLOYMENT_MISMATCH"
+    );
   });
 
   it("skips operators that cannot be reached or answer garbage", async () => {
     const { fetch } = recordingFetch([{ url: url(1), path: "/v1/info", change: () => ({ index: 1 }) }], [url(3)]);
-    const error = await clientError(fetchOperatorSet({ operators: urls, fetch }));
+    const error = await clientError(fetchOperatorSet({ operators: urls, expectedDeployment, fetch }));
 
     expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
     expect(error.failures).toEqual([
@@ -193,24 +187,53 @@ describe("fetchOperatorSet", () => {
     ]);
   });
 
-  it("skips an operator that reports another deployment than the expected one", async () => {
-    const otherId = "ff".repeat(32);
+  it("skips an operator that reports the same deployment id with another signing key", async () => {
+    const otherKey = pointToHex(generateSigningKeyPair().publicKey);
     const { fetch } = recordingFetch([
       {
         url: url(2),
         path: "/v1/info",
-        change: (body) => ({ ...body, deployment: { ...(body["deployment"] as object), deploymentId: otherId } })
+        change: (body) => {
+          const deployment = body["deployment"] as DeploymentJson;
+
+          return {
+            ...body,
+            deployment: {
+              ...deployment,
+              operators: deployment.operators.map((entry) =>
+                entry.index === 2 ? { ...entry, signingKey: otherKey } : entry
+              )
+            }
+          };
+        }
       }
     ]);
-    const expectedDeploymentId = bytesToHex(generated.deployment.deploymentId).toUpperCase();
-    const set = await fetchOperatorSet({ operators: urls, fetch, expectedDeploymentId });
+    const set = await fetchOperatorSet({ operators: urls, expectedDeployment, fetch });
 
     expect(set.endpoints.map((endpoint) => endpoint.index)).toEqual([1, 3]);
     expect(set.failures).toEqual([{ url: url(2), stage: "info", reason: "UNEXPECTED_DEPLOYMENT" }]);
   });
 
-  it("gives up when too few operators report the expected deployment", async () => {
-    const error = await clientError(fetchOperatorSet({ operators: urls, expectedDeploymentId: "ff".repeat(32) }));
+  it("skips an operator that reports another threshold", async () => {
+    const { fetch } = recordingFetch([
+      {
+        url: url(3),
+        path: "/v1/info",
+        change: (body) => ({ ...body, deployment: { ...(body["deployment"] as object), threshold: 1 } })
+      }
+    ]);
+    const set = await fetchOperatorSet({
+      operators: urls,
+      expectedDeployment: expectedDeployment.toUpperCase(),
+      fetch
+    });
+
+    expect(set.endpoints.map((endpoint) => endpoint.index)).toEqual([1, 2]);
+    expect(set.failures).toEqual([{ url: url(3), stage: "info", reason: "UNEXPECTED_DEPLOYMENT" }]);
+  });
+
+  it("gives up when no operator reports the expected deployment", async () => {
+    const error = await clientError(fetchOperatorSet({ operators: urls, expectedDeployment: "ff".repeat(32) }));
 
     expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
     expect(error.message).toBe("NOT_ENOUGH_OPERATORS: No operator reported the expected deployment");
@@ -220,13 +243,15 @@ describe("fetchOperatorSet", () => {
   });
 
   it.each([
-    ["a 0x prefix", `0x${bytesToHex(generated.deployment.deploymentId)}`],
-    ["31 bytes", bytesToHex(generated.deployment.deploymentId.subarray(1))]
-  ])("rejects an expected deployment id with %s before calling any operator", async (_, expectedDeploymentId) => {
+    ["a 0x prefix", `0x${expectedDeployment}`],
+    ["31 bytes", expectedDeployment.slice(2)],
+    ["a non-hexadecimal digit", `${expectedDeployment.slice(1)}g`],
+    ["no digits", ""]
+  ])("rejects an expected deployment with %s before calling any operator", async (_, pin) => {
     const recorder = recordingFetch();
-    const promise = fetchOperatorSet({ operators: urls, fetch: recorder.fetch, expectedDeploymentId });
+    const promise = fetchOperatorSet({ operators: urls, expectedDeployment: pin, fetch: recorder.fetch });
 
-    await expect(promise).rejects.toThrow("Expected deployment id must be 32 bytes as hexadecimal digits");
+    await expect(promise).rejects.toThrow("Expected deployment must be 32 bytes as hexadecimal digits");
     await expect(promise).rejects.not.toBeInstanceOf(ClientError);
     expect(recorder.requested).toEqual([]);
   });
@@ -354,6 +379,7 @@ describe("requestAttestation", () => {
     const error = await clientError(
       requestAttestation({
         operators: urls,
+        expectedDeployment,
         holder,
         presentation: presentationFor(generated, holder),
         timestamp: NOW,
@@ -401,6 +427,7 @@ describe("requestAttestation", () => {
     const error = await clientError(
       requestAttestation({
         operators: urls,
+        expectedDeployment,
         holder,
         presentation: presentationFor(generated, holder),
         timestamp: NOW,
@@ -431,6 +458,7 @@ describe("requestAttestation", () => {
     };
     const attestation = await requestAttestation({
       operators: urls,
+      expectedDeployment,
       holder,
       presentation: presentationFor(generated, holder),
       timestamp: NOW,
@@ -462,6 +490,7 @@ describe("requestAttestation", () => {
     const reported: OperatorFailure[] = [];
     const attestation = await requestAttestation({
       operators: urls,
+      expectedDeployment,
       holder,
       presentation: presentationFor(generated, holder),
       timestamp: NOW,
@@ -480,6 +509,7 @@ describe("requestAttestation", () => {
     const reported: OperatorFailure[] = [];
     const attestation = await requestAttestation({
       operators: urls,
+      expectedDeployment,
       holder,
       presentation: presentationFor(generated, holder),
       timestamp: NOW,
@@ -498,6 +528,7 @@ describe("requestAttestation", () => {
     const error = await clientError(
       requestAttestation({
         operators: urls,
+        expectedDeployment,
         holder,
         presentation: presentationFor(generated, holder),
         timestamp: NOW,
@@ -524,6 +555,7 @@ describe("requestAttestation", () => {
     const error = await clientError(
       requestAttestation({
         operators: urls,
+        expectedDeployment,
         holder,
         presentation: presentationFor(generated, holder),
         timestamp: NOW,
@@ -541,7 +573,9 @@ describe("requestAttestation", () => {
   it("reports the refusals of the operators", async () => {
     const holder = createHolder();
     const presentation = presentationFor(generated, holder, { notBefore: NOW - 100_000, expiresAt: NOW - 10_000 });
-    const error = await clientError(requestAttestation({ operators: urls, holder, presentation, timestamp: NOW }));
+    const error = await clientError(
+      requestAttestation({ operators: urls, expectedDeployment, holder, presentation, timestamp: NOW })
+    );
 
     expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
     expect(error.failures.map((failure) => failure.error)).toEqual([
@@ -563,6 +597,7 @@ describe("requestAttestation", () => {
     const error = await clientError(
       requestAttestation({
         operators: urls,
+        expectedDeployment,
         holder,
         presentation: presentationFor(generated, other(holder)),
         timestamp: NOW,
@@ -578,7 +613,14 @@ describe("requestAttestation", () => {
     const holder = createHolder();
     const recorder = recordingFetch();
     const error = await clientError(
-      requestAttestation({ operators: urls, holder, presentation: "a.%%%.b", timestamp: NOW, fetch: recorder.fetch })
+      requestAttestation({
+        operators: urls,
+        expectedDeployment,
+        holder,
+        presentation: "a.%%%.b",
+        timestamp: NOW,
+        fetch: recorder.fetch
+      })
     );
 
     expect(error.code).toBe("PRESENTATION_NOT_BOUND");
@@ -591,6 +633,7 @@ describe("requestAttestation", () => {
     const error = await clientError(
       requestAttestation({
         operators: urls,
+        expectedDeployment,
         holder,
         presentation: presentationFor(generated, holder, { withholdPhoneNumber: true }),
         timestamp: NOW,
@@ -608,11 +651,11 @@ describe("requestAttestation", () => {
     const error = await clientError(
       requestAttestation({
         operators: urls,
+        expectedDeployment: "ff".repeat(32),
         holder,
         presentation: presentationFor(generated, holder),
         timestamp: NOW,
-        fetch: recorder.fetch,
-        expectedDeploymentId: "ff".repeat(32)
+        fetch: recorder.fetch
       })
     );
 

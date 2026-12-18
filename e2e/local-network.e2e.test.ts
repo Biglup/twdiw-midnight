@@ -65,6 +65,7 @@ import {
   generateDeployment,
   type GeneratedDeployment,
   Operator,
+  runCli,
   type RunningServer,
   startOperatorServer,
   type StatusFetcher,
@@ -201,6 +202,7 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
   let wallet: ConnectedWallet | undefined;
   let providers: TwdiwMidnightProviders;
   let contractAddress: string;
+  let expectedDeployment = "";
   let attestation: Attestation;
   let contract: HolderContractHandle;
   let presaleProof: AppProof;
@@ -219,6 +221,14 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
       basePort: 0
     });
     await writeDeployment(directory, generated);
+    await runCli(["digest", "--deployment", DEPLOYMENT_FILE], {
+      stdout: (text) => {
+        expectedDeployment += text.trim();
+      },
+      stderr: () => undefined,
+      env: {},
+      cwd: directory
+    });
     servers = await Promise.all(
       generated.configs.map(async (config) =>
         startOperatorServer(await Operator.create(config, { fetchStatus }), { port: 0, log: () => undefined })
@@ -273,6 +283,7 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
 
     attestation = await requestAttestation({
       operators: servers.map((server) => server.url),
+      expectedDeployment,
       holder,
       presentation,
       timestamp

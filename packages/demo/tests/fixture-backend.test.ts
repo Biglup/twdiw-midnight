@@ -57,14 +57,16 @@ afterAll(async () => {
 /**
  * Builds the configuration the dev server gives the page in fixture mode.
  *
+ * @param digest The deployment digest the page pins. Defaults to the digest of the test deployment.
  * @returns The configuration.
  */
-function pageConfig() {
+function pageConfig(digest: string = backend.deploymentDigest) {
   return parseDemoConfig(
     {
       VITE_NETWORK: "undeployed",
       VITE_CONTRACT_ADDRESS: "0".repeat(64),
       VITE_OPERATOR_URLS: backend.operatorPaths.join(","),
+      VITE_DEPLOYMENT_DIGEST: digest,
       VITE_RELAY_URL: backend.relayPath,
       VITE_ZK_CONFIG_URL: FIXTURE_ZK_CONFIG_PATH
     },
@@ -152,5 +154,14 @@ describe("fixture backend", () => {
 
     expect(await at(expiry - 8000n).restoreAttestation()).toBeDefined();
     expect(await at(expiry - 60n).restoreAttestation()).toBeUndefined();
+  });
+
+  it("trusts no operator when the page pins another deployment", async () => {
+    const services = createVerificationServices(pageConfig("ff".repeat(32)), {
+      store: new MemoryAttestationStore(),
+      now: () => Math.floor(Date.now() / 1000)
+    });
+
+    await expect(services.restoreAttestation()).rejects.toThrow("No operator reported the expected deployment");
   });
 });

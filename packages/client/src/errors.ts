@@ -24,7 +24,6 @@ export type OperatorFailureReason =
   | "TIMEOUT"
   | "INVALID_ANSWER"
   | "REFUSED"
-  | "DEPLOYMENT_MISMATCH"
   | "UNEXPECTED_DEPLOYMENT"
   | "INDEX_MISMATCH"
   | "INVALID_PROOF"

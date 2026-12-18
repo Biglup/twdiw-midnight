@@ -18,7 +18,8 @@
  * limitations under the License.
  */
 
-import { hexToBytes } from "@biglup/twdiw-midnight-core";
+import { bytesToHex, deploymentDigest, hexToBytes, parseDeployment } from "@biglup/twdiw-midnight-core";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -67,10 +68,12 @@ export const USAGE = `Usage:
   twdiw-midnight-operator keygen --n <count> --t <threshold> --out <dir> --issuer <did> [--issuer <did> ...]
       --audience <client id> --status-keys <https url> [--credential-type <name>] [--phone-claim <name>]
       [--lifetime <seconds>] [--clock-skew <seconds>] [--base-port <port>] [--deployment-id <hex>]
+  twdiw-midnight-operator digest --deployment <path>
   twdiw-midnight-operator start [--config <path>]
   twdiw-midnight-operator relay-key --out <path>
   twdiw-midnight-operator relay [--config <path>]
 
+digest prints the digest of a public deployment file, the value clients pin the deployment with.
 start reads the configuration from --config or from the file named by ${CONFIG_PATH_VARIABLE}.
 relay-key writes a new relay signing key and prints its client_id, the audience to give keygen.
 relay reads the relay configuration from --config or from the file named by ${RELAY_CONFIG_PATH_VARIABLE}.`;
@@ -209,6 +212,20 @@ async function keygen(args: readonly string[], context: CliContext): Promise<voi
 }
 
 /**
+ * Runs digest: reads and validates a public deployment file and prints its digest as hexadecimal digits.
+ *
+ * @param args The arguments after the command name.
+ * @param context Where to write.
+ */
+async function digest(args: readonly string[], context: CliContext): Promise<void> {
+  const { values } = parseArgs({ args: [...args], strict: true, options: { deployment: { type: "string" } } });
+  const path = resolve(context.cwd, required(values, "deployment"));
+  const deployment = parseDeployment(JSON.parse(await readFile(path, "utf8")));
+
+  context.stdout(bytesToHex(deploymentDigest(deployment)) + "\n");
+}
+
+/**
  * Runs start: loads and validates the configuration and starts the service.
  *
  * @param args The arguments after the command name.
@@ -268,7 +285,7 @@ async function relay(args: readonly string[], context: CliContext): Promise<Runn
  *
  * @param argv The arguments, without the program name.
  * @param context Where to write and the environment.
- * @returns The running service for start and relay, undefined for keygen and relay-key.
+ * @returns The running service for start and relay, undefined for keygen, digest and relay-key.
  * @throws {Error} If the command or an option is invalid.
  */
 export async function runCli(argv: readonly string[], context: CliContext): Promise<RunningServer | undefined> {
@@ -277,6 +294,10 @@ export async function runCli(argv: readonly string[], context: CliContext): Prom
   switch (command) {
     case "keygen":
       await keygen(args, context);
+
+      return undefined;
+    case "digest":
+      await digest(args, context);
 
       return undefined;
     case "start":

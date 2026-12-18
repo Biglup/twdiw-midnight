@@ -69,6 +69,7 @@ export function fixtureServer(): Plugin {
           "import.meta.env.VITE_NETWORK": JSON.stringify("undeployed"),
           "import.meta.env.VITE_CONTRACT_ADDRESS": JSON.stringify(PLACEHOLDER_CONTRACT_ADDRESS),
           "import.meta.env.VITE_OPERATOR_URLS": JSON.stringify(backend.operatorPaths.join(",")),
+          "import.meta.env.VITE_DEPLOYMENT_DIGEST": JSON.stringify(backend.deploymentDigest),
           "import.meta.env.VITE_RELAY_URL": JSON.stringify(backend.relayPath),
           "import.meta.env.VITE_ZK_CONFIG_URL": JSON.stringify(FIXTURE_ZK_CONFIG_PATH)
         }

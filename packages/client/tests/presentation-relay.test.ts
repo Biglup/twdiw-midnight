@@ -18,6 +18,7 @@
  * limitations under the License.
  */
 
+import { bytesToHex, deploymentDigest } from "@biglup/twdiw-midnight-core";
 import {
   jwtPayload,
   NOW,
@@ -119,7 +120,8 @@ describe("startPresentation", () => {
         operators: operators.servers.map((server) => server.url),
         holder,
         presentation: await waiting,
-        timestamp: session.timestamp
+        timestamp: session.timestamp,
+        expectedDeployment: bytesToHex(deploymentDigest(relay.deployment.deployment))
       });
 
       expect(attestation.signatures.filter((signature) => signature !== undefined)).toHaveLength(1);

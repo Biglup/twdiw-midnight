@@ -14,6 +14,10 @@ The deployer gives each operator two things over a private channel:
   private key.
 - `deployment.json`, the public deployment file. It is also inside the operator file. It holds no secret.
 
+Clients trust only operators that report the deployment whose digest the deployer published. To check that the file
+you received is that deployment, compute its digest with `npm run operator -- digest --deployment deployment.json` and
+compare it with the published value.
+
 The operator also needs the build of this repository. The twdiw-verify binding it depends on, `@biglup/twdiw-verify`,
 is installed from npm with the other dependencies:
 
@@ -135,7 +139,7 @@ no-store`. Bodies are at most 256 KiB and the presentation at most 64 KiB.
 
 | Route | Answer |
 |-------|--------|
-| `GET /v1/info` | The operator's `index`, `clockSkewSeconds`, `credentialTypeId` and the whole `deployment`. A holder client uses it to check that all operators agree. |
+| `GET /v1/info` | The operator's `index`, `clockSkewSeconds`, `credentialTypeId` and the whole `deployment`. A holder client uses it to keep only operators that report the deployment whose digest it pins. |
 | `POST /v1/share` | Body `{presentation, holderCommitment, encryptionKey, timestamp}`. Verifies the presentation and answers the operator's PRF partial `{index, partial, dleqProof}` for the phone number, sealed to `encryptionKey`. |
 | `POST /v1/sign` | Body `{presentation, holderCommitment, encryptionKey, timestamp, partials}` with the opened partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, uses its own evaluation for its own index, and answers `{index, signature, seed, expiry}`, sealed to `encryptionKey`. |
 

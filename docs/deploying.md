@@ -155,8 +155,9 @@ phone number a new seed, so every nullifier changes and holders could use each a
 
 If an operator is lost or compromised, the deployer creates a new deployment with new keys and a new contract, and
 holders obtain new attestations from it. Nullifiers of the old contract do not carry over. Plan for this when choosing
-the operators, and keep t high enough that losing a few does not stop the deployment. Resharing the same key among a
-new set of operators, which would keep seeds and nullifiers, is planned work and is not in version 1.
+the operators, and keep t high enough that losing a few does not stop the deployment. Resharing the same key among a new
+set of operators under the same deployment id, which would keep seeds and nullifiers, is planned work and is not in
+version 1.
 
 ## Unconfirmed values
 

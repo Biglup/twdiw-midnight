@@ -149,7 +149,9 @@ describe("keygen", () => {
       const seed = new Uint8Array(Buffer.from(signed[0]?.seed ?? "", "hex"));
 
       expect(new Set(signed.map((answer) => answer.expiry)).size).toBe(1);
-      expect(await proveWithContract(generated, holder, signed)).toEqual(nullifier(seed, APP_CONTEXT));
+      expect(await proveWithContract(generated, holder, signed)).toEqual(
+        nullifier(deployment.deploymentId, seed, APP_CONTEXT)
+      );
     } finally {
       await operators.close();
     }

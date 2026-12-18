@@ -122,8 +122,8 @@ describe("known answers", () => {
   });
 
   it("pins nullifier", () => {
-    expect(hex(nullifier(filled(4), filled(6)))).toBe(
-      "e697a3d975cfe744d14f5d05c78cda7497f81d11c96235bc09dccf267ab45e41"
+    expect(hex(nullifier(filled(2), filled(4), filled(6)))).toBe(
+      "da94e3cc8965d4b88c42909c6925964711fa1f3eb07ffbef18671972547986f0"
     );
   });
 
@@ -182,13 +182,14 @@ describe("independent encodings", () => {
     ).toEqual(expected);
   });
 
-  it("computes nullifier as persistentHash of the padded tag, the seed and the app context", () => {
-    const expected = persistentHash(tuple([BYTES32, BYTES32, BYTES32]), [
-      tag("twdiw-midnight:nullifier:v1"),
+  it("computes nullifier as persistentHash of the padded tag, the deployment id, the seed and the app context", () => {
+    const expected = persistentHash(tuple([BYTES32, BYTES32, BYTES32, BYTES32]), [
+      tag("twdiw-midnight:nullifier:v2"),
+      filled(2),
       filled(4),
       filled(6)
     ]);
 
-    expect(nullifier(filled(4), filled(6))).toEqual(expected);
+    expect(nullifier(filled(2), filled(4), filled(6))).toEqual(expected);
   });
 });

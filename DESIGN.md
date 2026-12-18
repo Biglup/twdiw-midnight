@@ -43,7 +43,7 @@ The contract holds the operator keys, `t`, the accepted credential type and, per
 - at least `t` valid signatures over `m` from distinct listed operators
 - `holderCommitment` matches `holderSecret`
 - a public time bound `validUntil`, chosen by the holder near proving time, is not later than `expiry` and is later than the current block time
-- `nullifier = persistentHash(domain, seed, appContext)` is not in the used set
+- `nullifier = persistentHash(domain, deploymentId, seed, appContext)` is not in the used set
 
 It inserts the nullifier and discloses only the nullifier, the app context and the time bound. Signatures, seed and expiry stay private, so proofs for different apps cannot be linked. The expiry is compared against the bound instead of the block time because a block time check would publish the exact expiry, which is the same in every proof made from one attestation. Holders round the bound to a coarse value, such as the next hour plus one hour, so it reveals only roughly when the proof was made.
 
@@ -56,7 +56,7 @@ It inserts the nullifier and discloses only the nullifier, the app context and t
 | `t` or more operators colluding | Can create fake attestations and can recover phone numbers by brute force. Operators must be independent of each other |
 | Operator sees the presentation | Sees the phone number while checking, as any verifier does. Must not store it |
 | Observer of the chain | Sees unlinkable nullifiers only |
-| Apps comparing records | Different nullifier per app context |
+| Apps comparing records | Different nullifier per deployment and app context |
 | Holder claims twice | Same number gives the same seed and the same nullifier |
 | Holder reissues the card | Same number, same seed. Uniqueness does not depend on the holder key |
 | Credential revoked after attestation | Accepted until the attestation expires. Kept short for this reason |

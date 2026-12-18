@@ -18,10 +18,10 @@ import { appContext } from "@biglup/twdiw-midnight-client";
 const context = appContext("show-2027-03-presale");
 ```
 
-The contract records a nullifier, which is a hash of the holder's seed and the app context. A holder can prove once for
-each app context of a contract: a second proof in the same context has the same nullifier and the contract refuses it
-with `Nullifier already used`. A different context gives a different nullifier that cannot be linked to the first, so
-the same attestation can be used for any number of apps and sales.
+The contract records a nullifier, which is a hash of the deployment id, the holder's seed and the app context. A holder
+can prove once for each app context of a contract: a second proof in the same context has the same nullifier and the
+contract refuses it with `Nullifier already used`. A different context gives a different nullifier that cannot be linked
+to the first, so the same attestation can be used for any number of apps and sales.
 
 Choose the name to match what must happen once:
 
@@ -178,7 +178,7 @@ An app that needs to know that a user took part reads their nullifier. Keep in m
 - It is public. Everyone can read it from the chain, so it is not a password. An app that uses it to give something to
   a user should have the user prove first and report the nullifier right after, and then record which user it was given
   to. Another person who sees the transaction could report it too.
-- It is the same for the same phone number in the same app context, and unlinkable between app contexts and apps.
+- It is the same for the same phone number in the same app context, and unlinkable between app contexts, apps and deployments.
 - The app learns that a valid card was used once for its context. It does not learn the number, and not which
   attestation or which operators signed.
 

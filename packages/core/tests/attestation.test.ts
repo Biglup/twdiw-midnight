@@ -94,14 +94,17 @@ describe("nullifier", () => {
   const appContext = new TextEncoder().encode("show-2027-03-presale".padEnd(32, "\0"));
 
   it("matches the contract's circuit", () => {
-    expect(nullifier(CLAIMS.seed, appContext)).toEqual(pureCircuits.nullifier(CLAIMS.seed, appContext));
+    expect(nullifier(CLAIMS.deploymentId, CLAIMS.seed, appContext)).toEqual(
+      pureCircuits.nullifier(CLAIMS.deploymentId, CLAIMS.seed, appContext)
+    );
   });
 
-  it("differs between app contexts and seeds", () => {
-    const value = nullifier(CLAIMS.seed, appContext);
+  it("differs between deployments, app contexts and seeds", () => {
+    const value = nullifier(CLAIMS.deploymentId, CLAIMS.seed, appContext);
 
-    expect(nullifier(CLAIMS.seed, generateHolderSecret())).not.toEqual(value);
-    expect(nullifier(generateHolderSecret(), appContext)).not.toEqual(value);
+    expect(nullifier(generateHolderSecret(), CLAIMS.seed, appContext)).not.toEqual(value);
+    expect(nullifier(CLAIMS.deploymentId, CLAIMS.seed, generateHolderSecret())).not.toEqual(value);
+    expect(nullifier(CLAIMS.deploymentId, generateHolderSecret(), appContext)).not.toEqual(value);
   });
 });
 

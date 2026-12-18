@@ -145,10 +145,12 @@ export pure circuit deriveSeed(point: JubjubPoint): Bytes<32> {
   );
 }
 
-// Nullifier of a seed in an app context: persistentHash(NULLIFIER_TAG, seed, app context), where
-// NULLIFIER_TAG is "twdiw-midnight:nullifier:v1" padded with zeros to 32 bytes.
-export pure circuit nullifier(seed: Bytes<32>, appContext: Bytes<32>): Bytes<32> {
-  return persistentHash<Vector<3, Bytes<32>>>([pad(32, "twdiw-midnight:nullifier:v1"), seed, appContext]);
+// Nullifier of a seed in an app context of a deployment:
+// persistentHash(NULLIFIER_TAG, deployment id, seed, app context), where NULLIFIER_TAG is
+// "twdiw-midnight:nullifier:v2" padded with zeros to 32 bytes. Deployments that share operator keys
+// and an app context name still give unrelated nullifiers.
+export pure circuit nullifier(id: Bytes<32>, seed: Bytes<32>, appContext: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<4, Bytes<32>>>([pad(32, "twdiw-midnight:nullifier:v2"), id, seed, appContext]);
 }
 
 // Hash to curve of a phone number (H1): hashToCurve(PHONE_TAG, phone number), where PHONE_TAG is
@@ -208,7 +210,7 @@ export circuit prove(appContext: Bytes<32>, validUntil: Uint<64>): ProofOutput {
   assert(blockTimeLt(bound), "Time bound has passed");
 
   const context = disclose(appContext);
-  const used = disclose(nullifier(seed, context));
+  const used = disclose(nullifier(deploymentId, seed, context));
 
   assert(!nullifiers.member(used), "Nullifier already used");
   nullifiers.insert(used);

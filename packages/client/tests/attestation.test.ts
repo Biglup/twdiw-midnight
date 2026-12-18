@@ -262,7 +262,7 @@ describe("requestAttestation", () => {
     };
     const proof = await proveForApp(options);
 
-    expect(proof.nullifier).toEqual(nullifier(attestation.seed, context));
+    expect(proof.nullifier).toEqual(nullifier(generated.deployment.deploymentId, attestation.seed, context));
     expect(proof.appContext).toEqual(context);
     expect(proof.txId).toBe("tx-1");
     expect(states.size).toBe(1);

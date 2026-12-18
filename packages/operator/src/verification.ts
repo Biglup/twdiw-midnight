@@ -104,7 +104,7 @@ export async function verifyPhoneNumberCard(
   const credentials = result.presentation()?.credentials;
 
   if (!result.valid || credentials === undefined) {
-    throw new OperatorError("INVALID_PRESENTATION", result.error);
+    throw new OperatorError("INVALID_PRESENTATION", result.errorName);
   }
 
   const [credential] = credentials;

@@ -14,9 +14,8 @@ The deployer gives each operator two things over a private channel:
   private key.
 - `deployment.json`, the public deployment file. It is also inside the operator file. It holds no secret.
 
-The operator also needs the build of this repository and of the twdiw-verify binding it depends on. The package
-`@biglup/twdiw-verify` is resolved from a checkout of twdiw-verify next to this repository (the path is in
-`packages/operator/package.json`), and its `dist` folder must be built first, as its own README describes. Then:
+The operator also needs the build of this repository. The twdiw-verify binding it depends on, `@biglup/twdiw-verify`,
+is installed from npm with the other dependencies:
 
 ```sh
 npm ci

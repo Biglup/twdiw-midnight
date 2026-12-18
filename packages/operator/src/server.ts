@@ -29,6 +29,15 @@ import { parseShareRequest, parseSignRequest } from "./requests.js";
 /** The largest request body, in bytes, the service reads. */
 export const MAX_BODY_BYTES = 256 * 1024;
 
+/**
+ * How long, in milliseconds, a connection stays open after the answer to a request whose body was not read to its
+ * end, so the client can read the answer before the connection is torn down.
+ */
+export const CLOSE_LINGER_MS = 1000;
+
+/** The requests whose body was refused for its length; their connection is closed after the answer. */
+const refusedRequests = new WeakSet<IncomingMessage>();
+
 /** The result code logged and returned for a request that succeeded. */
 export const SUCCESS_CODE = "OK";
 
@@ -101,7 +110,8 @@ export function logToStdout(entry: LogEntry): void {
 }
 
 /**
- * Reads a request body of a media type, up to {@link MAX_BODY_BYTES}.
+ * Reads a request body of a media type, up to {@link MAX_BODY_BYTES}. A body announced as longer is refused before
+ * any of it is read, and a body that grows past the limit is refused as soon as it does, without reading the rest.
  *
  * @param request The request.
  * @param mediaType The only media type accepted, in lower case.
@@ -116,28 +126,41 @@ export async function readBody(request: IncomingMessage, mediaType: string): Pro
     throw new OperatorError("UNSUPPORTED_MEDIA_TYPE");
   }
 
-  const text = await new Promise<string | undefined>((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let length = 0;
-
-    request.on("data", (chunk: Buffer) => {
-      length += chunk.length;
-
-      if (length <= MAX_BODY_BYTES) {
-        chunks.push(chunk);
-      }
-    });
-    request.on("end", () => {
-      resolve(length > MAX_BODY_BYTES ? undefined : Buffer.concat(chunks).toString("utf8"));
-    });
-    request.on("error", reject);
-  });
-
-  if (text === undefined) {
+  if (Number(request.headers["content-length"] ?? "0") > MAX_BODY_BYTES) {
+    refusedRequests.add(request);
     throw new OperatorError("PAYLOAD_TOO_LARGE");
   }
 
-  return text;
+  return new Promise<string>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let length = 0;
+
+    /**
+     * Keeps a chunk of the body, or stops reading once the body is too long.
+     *
+     * @param chunk The chunk.
+     */
+    const receive = (chunk: Buffer): void => {
+      length += chunk.length;
+
+      if (length > MAX_BODY_BYTES) {
+        request.off("data", receive);
+        request.pause();
+        refusedRequests.add(request);
+        reject(new OperatorError("PAYLOAD_TOO_LARGE"));
+
+        return;
+      }
+
+      chunks.push(chunk);
+    };
+
+    request.on("data", receive);
+    request.on("end", () => {
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    request.on("error", reject);
+  });
 }
 
 /**
@@ -158,7 +181,36 @@ export async function readJsonBody(request: IncomingMessage): Promise<unknown> {
 }
 
 /**
- * Sends a JSON answer.
+ * Closes the connection of a request whose body was not read to its end once its answer is sent: the service stops
+ * sending, then tears the connection down when the client closes its side or after {@link CLOSE_LINGER_MS}. Closing
+ * at once would make the client's system discard the answer when it is still sending the body. The Connection
+ * header is left as is on purpose, because setting it to close makes Node reset the socket before a client still
+ * uploading reads the answer.
+ *
+ * @param response The response.
+ */
+function closeAfterAnswer(response: ServerResponse): void {
+  const socket = response.socket;
+
+  if (socket === null) {
+    return;
+  }
+
+  response.once("finish", () => {
+    const timer = setTimeout(() => socket.destroy(), CLOSE_LINGER_MS);
+
+    timer.unref();
+    socket.once("close", () => {
+      clearTimeout(timer);
+    });
+    socket.once("end", () => socket.destroy());
+    socket.end();
+  });
+}
+
+/**
+ * Sends a JSON answer. When the request body was refused for its length, the connection is closed after the answer,
+ * so the rest of the body is never read.
  *
  * @param response The response.
  * @param status The HTTP status.
@@ -179,6 +231,11 @@ export function sendJson(
     "x-request-id": requestId,
     ...headers
   });
+
+  if (refusedRequests.has(response.req)) {
+    closeAfterAnswer(response);
+  }
+
   response.end(JSON.stringify(body));
 }
 

@@ -20,7 +20,7 @@
 
 import { nullifier, parseDeployment, scalarToHex } from "@biglup/twdiw-midnight-core";
 import { TEST_ISSUER_KEY } from "@biglup/twdiw-midnight-fixtures";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -169,6 +169,14 @@ describe("keygen", () => {
 
     await expect(runCli(keygenArgs(directory, 2, 2), capture().context)).rejects.toThrow();
     expect(await readFile(join(directory, operatorFileName(1)), "utf8")).toBe(before);
+  });
+
+  it("writes nothing when any of its files already exists", async () => {
+    await writeFile(join(directory, operatorFileName(2)), "kept\n");
+
+    await expect(runCli(keygenArgs(directory, 3, 2), capture().context)).rejects.toThrow(operatorFileName(2));
+    expect(await readdir(directory)).toEqual([operatorFileName(2)]);
+    expect(await readFile(join(directory, operatorFileName(2)), "utf8")).toBe("kept\n");
   });
 
   it("refuses a threshold above the number of operators and missing options", async () => {

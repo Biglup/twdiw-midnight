@@ -45,10 +45,19 @@ import {
   toBase64Url
 } from "@biglup/twdiw-midnight-fixtures";
 import type { Credential } from "@biglup/twdiw-verify";
+import { connect } from "node:net";
 import { gzipSync } from "node:zlib";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { checkCredentialStatus, OperatorError } from "../src/index.js";
+import {
+  checkCredentialStatus,
+  fetchStatusText,
+  MAX_BODY_BYTES,
+  MAX_STATUS_ANSWER_BYTES,
+  MAX_STATUS_ENTRIES,
+  OperatorError,
+  type RunningServer
+} from "../src/index.js";
 import {
   APP_CONTEXT,
   attest,
@@ -85,6 +94,129 @@ function operator(index: number) {
   }
 
   return server;
+}
+
+/** What an upload that may never end received. */
+interface Upload {
+  /** The HTTP status of the answer. */
+  readonly status: number;
+  /** The parsed answer. */
+  readonly body: Record<string, unknown>;
+  /** How many body bytes were written before the answer came. */
+  readonly written: number;
+}
+
+/** The most body bytes an upload writes before it gives up waiting for an answer. */
+const UPLOAD_LIMIT = 64 * MAX_BODY_BYTES;
+
+/**
+ * Posts a JSON body in chunks of 16 KiB over a plain socket and keeps writing until the service answers, without
+ * ever ending the body. The answer is read while writing, as a client does that sends a long body, and the upload
+ * ends when the service closes the connection.
+ *
+ * @param server The operator service.
+ * @param path The path.
+ * @param framing Whether the body is sent with a Content-Length far above the limit or in chunks.
+ * @returns What the upload received.
+ */
+function uploadUntilAnswered(server: RunningServer, path: string, framing: "length" | "chunked"): Promise<Upload> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(server.url);
+    const chunk = Buffer.alloc(16 * 1024, "a");
+    const frame = framing === "chunked" ? Buffer.concat([Buffer.from("4000\r\n"), chunk, Buffer.from("\r\n")]) : chunk;
+    const received: Buffer[] = [];
+    let written = 0;
+    const socket = connect(Number(url.port), url.hostname);
+
+    /** Writes one chunk at a time, letting the answer be read in between, until the service answers. */
+    const write = (): void => {
+      if (received.length === 0 && written < UPLOAD_LIMIT && !socket.destroyed) {
+        written += chunk.length;
+        socket.write(frame, () => setImmediate(write));
+      }
+    };
+
+    socket.on("data", (data: Buffer) => received.push(data));
+    socket.on("error", () => undefined);
+    socket.on("close", () => {
+      const text = Buffer.concat(received).toString("utf8");
+      const head = text.split("\r\n\r\n")[0] ?? "";
+
+      if (received.length === 0) {
+        reject(new Error("The service closed the connection without answering"));
+
+        return;
+      }
+
+      resolve({
+        status: Number(head.split(" ")[1]),
+        body: JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) as Record<string, unknown>,
+        written
+      });
+    });
+    socket.write(
+      `POST ${path} HTTP/1.1\r\nhost: ${url.host}\r\ncontent-type: application/json\r\n` +
+        (framing === "chunked" ? "transfer-encoding: chunked" : `content-length: ${String(UPLOAD_LIMIT)}`) +
+        "\r\n\r\n"
+    );
+    write();
+  });
+}
+
+/**
+ * Sends two GET requests to an unknown path one after the other on one keep-alive connection.
+ *
+ * @param server The operator service.
+ * @returns The HTTP status of each answer, in order.
+ */
+function getTwiceOnOneConnection(server: RunningServer): Promise<number[]> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(server.url);
+    const request = `GET /v1/unknown HTTP/1.1\r\nhost: ${url.host}\r\nconnection: keep-alive\r\n\r\n`;
+    const statuses: number[] = [];
+    let text = "";
+    const socket = connect(Number(url.port), url.hostname);
+
+    socket.on("data", (data: Buffer) => {
+      text += data.toString("utf8");
+
+      for (;;) {
+        const headEnd = text.indexOf("\r\n\r\n");
+
+        if (headEnd < 0) {
+          return;
+        }
+
+        const head = text.slice(0, headEnd);
+        const length = /content-length: *(\d+)/i.exec(head)?.[1];
+        const lastChunk = text.indexOf("\r\n0\r\n\r\n", headEnd);
+        const end = length === undefined ? (lastChunk < 0 ? -1 : lastChunk + 7) : headEnd + 4 + Number(length);
+
+        if (end < 0 || text.length < end) {
+          return;
+        }
+
+        statuses.push(Number(head.split(" ")[1]));
+        text = text.slice(end);
+
+        if (statuses.length === 1) {
+          socket.write(request);
+        } else {
+          socket.end();
+          resolve(statuses);
+
+          return;
+        }
+      }
+    });
+    socket.on("error", reject);
+    socket.on("close", () => {
+      if (statuses.length < 2) {
+        reject(new Error("The service closed the connection before the second answer"));
+      }
+    });
+    socket.write(request);
+  });
 }
 
 /**
@@ -408,6 +540,16 @@ describe("operator service", () => {
       expect(answer.body).toMatchObject({ error: "PARTIAL_INVALID", reason: "2" });
     });
 
+    it("combines its own partial in place of the one submitted under its index", async () => {
+      const other = testHolder(deployment, { credential: { phoneNumber: "0900000001" } });
+      const [foreign] = await collectPartials([operator(1)], other);
+      const [honest] = await attest([operator(1), operator(2)], testHolder(deployment));
+      const answer = await signWith(([, second]) => [foreign, second]);
+
+      expect(answer.status).toBe(200);
+      expect(answer.body["seed"]).toBe(honest?.seed);
+    });
+
     it("refuses a malformed partial", async () => {
       const answer = await signWith(([first]) => [first, { index: 2 }]);
 
@@ -457,6 +599,23 @@ describe("operator service", () => {
       expect(response.status).toBe(413);
     });
 
+    it("with a declared length that is too large, before reading the body", async () => {
+      const upload = await uploadUntilAnswered(operator(1), "/v1/share", "length");
+
+      expect(upload.status).toBe(413);
+      expect(upload.body["error"]).toBe("PAYLOAD_TOO_LARGE");
+      expect(upload.written).toBeLessThan(UPLOAD_LIMIT);
+    });
+
+    it("with a chunked body that never ends, as soon as it is too large", async () => {
+      const upload = await uploadUntilAnswered(operator(1), "/v1/sign", "chunked");
+
+      expect(upload.status).toBe(413);
+      expect(upload.body["error"]).toBe("PAYLOAD_TOO_LARGE");
+      expect(upload.written).toBeLessThan(UPLOAD_LIMIT);
+      expect((await call(operator(1), "/v1/info")).status).toBe(200);
+    });
+
     it("with a presentation that is too large", async () => {
       const answer = await call(operator(1), "/v1/share", {
         ...shareBody(testHolder(deployment)),
@@ -473,6 +632,10 @@ describe("operator service", () => {
       expect(missing.status).toBe(404);
       expect(wrongMethod.status).toBe(405);
       expect(wrongMethod.headers.get("allow")).toBe("POST");
+    });
+
+    it("to an unknown path, keeping the connection open for the next request", async () => {
+      expect(await getTwiceOnOneConnection(operator(1))).toEqual([404, 404]);
     });
   });
 });
@@ -517,6 +680,7 @@ function suspensionList(suspendedIndexes: readonly number[]): string {
 
 describe("credential status check", () => {
   const list = statusListUrl(DEFAULT_CREDENTIAL_TYPE, "s0");
+  const requested: string[] = [];
 
   /**
    * Runs the status check for a credential with the given status entries against a list served from memory.
@@ -526,12 +690,17 @@ describe("credential status check", () => {
    * @returns The error the check refuses with, or undefined if the credential is clear.
    */
   async function check(entries: Credential["status"], suspended: readonly number[] = []) {
-    const fetcher = (url: string) =>
-      url === STATUS_KEYS_URL
+    requested.length = 0;
+
+    const fetcher = (url: string) => {
+      requested.push(url);
+
+      return url === STATUS_KEYS_URL
         ? Promise.resolve(statusListKeySet())
         : url === list
           ? Promise.resolve(suspensionList(suspended))
           : Promise.reject(new Error("Not found"));
+    };
 
     try {
       await checkCredentialStatus({ status: entries } as unknown as Credential, fetcher, STATUS_KEYS_URL, NOW, 300);
@@ -556,5 +725,78 @@ describe("credential status check", () => {
 
   it("accepts a credential that is not suspended", async () => {
     expect(await check([{ list, index: "7", purpose: "suspension" }], [8])).toBeUndefined();
+    expect(requested).toEqual([STATUS_KEYS_URL, list]);
+  });
+
+  it("refuses a credential with too many status entries before downloading anything", async () => {
+    const entries = Array.from({ length: MAX_STATUS_ENTRIES + 1 }, (_, index) => ({
+      list,
+      index: String(index),
+      purpose: "suspension"
+    }));
+
+    expect((await check(entries))?.code).toBe("CREDENTIAL_STATUS_COUNT");
+    expect(requested).toEqual([]);
+  });
+
+  it("refuses a status list on another origin than the key set before downloading anything", async () => {
+    for (const address of [
+      "https://elsewhere.example/api/status-list/r0",
+      "https://issuer.example:8443/api/status-list/r0",
+      "http://issuer.example/api/status-list/r0",
+      "https://user@issuer.example/api/status-list/r0",
+      "https://user:secret@issuer.example/api/status-list/r0",
+      "not an address"
+    ]) {
+      const entries = [
+        { list, index: "7", purpose: "suspension" },
+        { list: address, index: "7", purpose: "revocation" }
+      ];
+
+      expect((await check(entries))?.code).toBe("STATUS_LIST_ORIGIN");
+      expect(requested).toEqual([]);
+    }
+  });
+});
+
+describe("status download", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("returns the body of a short answer", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response("list")));
+
+    await expect(fetchStatusText(STATUS_KEYS_URL)).resolves.toBe("list");
+  });
+
+  it("refuses an address that is not HTTPS without downloading", async () => {
+    const fetcher = vi.fn();
+
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(fetchStatusText("http://issuer.example/api/keys")).rejects.toThrow("HTTPS");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("stops reading an answer that never ends once it is too long", async () => {
+    let served = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(64 * 1024);
+    const body = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        served += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      cancel: () => {
+        cancelled = true;
+      }
+    });
+
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(body)));
+
+    await expect(fetchStatusText(STATUS_KEYS_URL)).rejects.toThrow("too long");
+    expect(cancelled).toBe(true);
+    expect(served).toBeLessThanOrEqual(MAX_STATUS_ANSWER_BYTES + 3 * chunk.byteLength);
   });
 });

@@ -131,7 +131,7 @@ no-store`. Bodies are at most 256 KiB and the presentation at most 64 KiB.
 |-------|--------|
 | `GET /v1/info` | The operator's `index`, `clockSkewSeconds`, `credentialTypeId` and the whole `deployment`. A holder client uses it to check that all operators agree. |
 | `POST /v1/share` | Body `{presentation, holderCommitment, timestamp}`. Verifies the presentation and answers the operator's PRF partial `{index, partial, dleqProof}` for the phone number. |
-| `POST /v1/sign` | Body `{presentation, holderCommitment, timestamp, partials}` with the partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, and answers `{index, signature, seed, expiry}`. |
+| `POST /v1/sign` | Body `{presentation, holderCommitment, timestamp, partials}` with the partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, uses its own evaluation for its own index, and answers `{index, signature, seed, expiry}`. |
 
 `holderCommitment` is 64 hexadecimal digits and `timestamp` is the request time in seconds. The nonce the presentation
 must carry is computed from the commitment, the deployment identifier and the timestamp, and the audience must be the
@@ -155,6 +155,8 @@ and is left out when the code says it all. The codes are:
 | `ISSUER_NOT_ACCEPTED` | 422 | The credential's issuer is not in `acceptedIssuers`. |
 | `CREDENTIAL_TYPE_MISMATCH` | 422 | The credential is not of the deployment's credential type. |
 | `CREDENTIAL_STATUS_MISSING` | 422 | The credential has no status list entry, so it cannot be checked for revocation. |
+| `CREDENTIAL_STATUS_COUNT` | 422 | The credential has more than 4 status list entries. |
+| `STATUS_LIST_ORIGIN` | 422 | A status list entry names a list on another origin than `statusListKeys`. |
 | `CREDENTIAL_REVOKED` | 422 | The status list says the credential is revoked. |
 | `CREDENTIAL_SUSPENDED` | 422 | The status list says the credential is suspended. |
 | `STATUS_LIST_INVALID` | 422 | The status list or its key set did not verify. `reason` is the result code. |
@@ -240,6 +242,8 @@ addresses of these proxies.
 - The operator makes outbound HTTPS requests to download the key set at `statusListKeys` and the status lists named by
   the credential. Redirects are refused, a download takes at most 5 seconds and at most 1 MiB. When one fails the
   holder sees `STATUS_UNAVAILABLE`. Nothing else leaves the machine.
+- A status list is only downloaded when its address has the same origin (scheme, host and port) as `statusListKeys`,
+  and a credential may name at most 4 of them. Otherwise the presentation is refused before anything is downloaded.
 - Keep the clock synchronized with a time service. Presentations, status lists and the request time are all checked
   against it, within `clockSkewSeconds`.
 

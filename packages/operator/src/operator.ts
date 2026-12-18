@@ -140,7 +140,8 @@ export class Operator {
   /**
    * Verifies a presentation again, checks the partials of at least t distinct operators including its own,
    * combines them into the seed and signs the attestation message over (deployment id, holder commitment,
-   * seed, expiry, credential type).
+   * seed, expiry, credential type). The partial submitted under its own index is replaced by the one it evaluates
+   * itself, so the seed it signs always holds its own share.
    *
    * @param request The presentation, the holder commitment, the request time and the partials.
    * @returns The signature, the seed and the expiry.
@@ -171,8 +172,10 @@ export class Operator {
       throw new OperatorError("OWN_PARTIAL_MISSING");
     }
 
-    const phoneNumber = own.phoneNumber;
-    const partials = request.partials.map((encoded) => this.checkPartial(encoded, phoneNumber));
+    const { phoneNumber, ...ownPartial } = own;
+    const partials = request.partials.map((encoded) =>
+      encoded.index === ownPartial.index ? ownPartial : this.checkPartial(encoded, phoneNumber)
+    );
     const seed = deriveSeed(combinePartials(partials));
     const expiry = attestationExpiry(request.timestamp, deployment.lifetimeSeconds);
     const message = attestationMessage({

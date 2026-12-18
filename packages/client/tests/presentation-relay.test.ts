@@ -18,8 +18,6 @@
  * limitations under the License.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
 import {
   jwtPayload,
   NOW,
@@ -29,7 +27,9 @@ import {
   startTestRelay,
   StatusFixtures,
   type TestRelay
-} from "../../operator/tests/harness.js";
+} from "@biglup/twdiw-midnight-operator/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
 import {
   ClientError,
   createHolder,

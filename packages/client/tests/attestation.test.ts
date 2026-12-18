@@ -27,8 +27,6 @@ import {
   scalarToHex,
   verifyAttestationSignature
 } from "@biglup/twdiw-midnight-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
 import {
   LIFETIME_SECONDS,
   NOW,
@@ -36,7 +34,9 @@ import {
   startOperators,
   StatusFixtures,
   testDeployment
-} from "../../operator/tests/harness.js";
+} from "@biglup/twdiw-midnight-operator/testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import {
   appContext,
   type Attestation,

@@ -27,6 +27,7 @@ import {
   type Deployment,
   deploymentToJson,
   deriveSeed,
+  hexToBytes,
   type PartialEvaluation,
   verifyAttestationSignature,
   verifyPartial
@@ -87,6 +88,11 @@ export interface FetchOperatorSetOptions {
   readonly fetch?: Fetch;
   /** How long, in milliseconds, each call to an operator may take. Defaults to 15 seconds. */
   readonly timeoutMs?: number;
+  /**
+   * The identifier of the deployment the caller expects, as 32 bytes of hexadecimal digits. Operators that report
+   * another deployment are skipped. Without it, the first operator that answers sets the deployment.
+   */
+  readonly expectedDeploymentId?: string;
 }
 
 /** Options of {@link requestAttestation}. */
@@ -129,15 +135,21 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 /**
  * Asks every operator for its public configuration and checks that they all report the same deployment, so
  * the published PRF public shares and signing keys used to check their answers are the deployment's own.
- * An operator that cannot be reached or answers with garbage is skipped; one that reports another deployment
- * stops the flow, since the client cannot tell which side is right. Use it before the wallet request, to
- * learn the deployment identifier the presentation nonce needs.
+ * An operator that cannot be reached, answers with garbage or reports another deployment than the expected
+ * one is skipped; when no deployment is expected, one that reports another deployment than the others stops
+ * the flow, since the client cannot tell which side is right. Use it before the wallet request, to learn the
+ * deployment identifier the presentation nonce needs.
  *
- * @param options The operator addresses, the HTTP client and the call timeout.
+ * @param options The operator addresses, the HTTP client, the call timeout and the expected deployment.
  * @returns The shared deployment and the operators that reported it.
+ * @throws {Error} If the expected deployment identifier is not 32 bytes of hexadecimal digits.
  * @throws {ClientError} DEPLOYMENT_MISMATCH if operators disagree, NOT_ENOUGH_OPERATORS if fewer than t answer.
  */
 export async function fetchOperatorSet(options: FetchOperatorSetOptions): Promise<OperatorSet> {
+  const expected =
+    options.expectedDeploymentId === undefined
+      ? undefined
+      : hexToBytes("Expected deployment id", options.expectedDeploymentId, 32);
   const fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   const failures: OperatorFailure[] = [];
   const answers = await Promise.all(
@@ -157,6 +169,8 @@ export async function fetchOperatorSet(options: FetchOperatorSetOptions): Promis
   for (const answer of answers) {
     if ("failure" in answer) {
       failures.push(answer.failure);
+    } else if (expected !== undefined && !bytesEqual(answer.info.deployment.deploymentId, expected)) {
+      failures.push({ url: answer.url, stage: "info", reason: "UNEXPECTED_DEPLOYMENT" });
     } else {
       reachable.push(answer);
     }
@@ -165,7 +179,12 @@ export async function fetchOperatorSet(options: FetchOperatorSetOptions): Promis
   const deployment = reachable[0]?.info.deployment;
 
   if (deployment === undefined) {
-    throw new ClientError("NOT_ENOUGH_OPERATORS", "No operator answered", failures);
+    const message =
+      failures.length > 0 && failures.every((failure) => failure.reason === "UNEXPECTED_DEPLOYMENT")
+        ? "No operator reported the expected deployment"
+        : "No operator answered";
+
+    throw new ClientError("NOT_ENOUGH_OPERATORS", message, failures);
   }
 
   const reference = JSON.stringify(deploymentToJson(deployment));
@@ -431,6 +450,7 @@ class AttestationRun {
  *
  * @param request The operators, holder, presentation, request time and HTTP client.
  * @returns The attestation.
+ * @throws {Error} If the expected deployment identifier is not 32 bytes of hexadecimal digits.
  * @throws {ClientError} If the operators disagree, too few give valid answers, or the presentation does not
  * disclose a phone number.
  */
@@ -439,7 +459,8 @@ export async function requestAttestation(request: AttestationRequest): Promise<A
   const set = await fetchOperatorSet({
     operators: request.operators,
     fetch,
-    ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs })
+    ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+    ...(request.expectedDeploymentId === undefined ? {} : { expectedDeploymentId: request.expectedDeploymentId })
   });
 
   for (const failure of set.failures) {

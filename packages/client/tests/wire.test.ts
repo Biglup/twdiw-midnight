@@ -142,6 +142,15 @@ describe("callOperator", () => {
     expect((await fault(() => callOperator(garbage, "http://a", "/v1/info"))).reason).toBe("INVALID_ANSWER");
   });
 
+  it("keeps the HTTP status of a refusal whose body is not JSON", async () => {
+    const gateway = answering(() => new Response("<html>Bad Gateway</html>", { status: 502 }));
+
+    expect(await fault(() => callOperator(gateway, "http://a", "/v1/info"))).toMatchObject({
+      reason: "REFUSED",
+      error: "502"
+    });
+  });
+
   it("gives up on an operator that never answers", async () => {
     const hanging = never();
 

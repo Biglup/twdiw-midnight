@@ -25,6 +25,7 @@ export type OperatorFailureReason =
   | "INVALID_ANSWER"
   | "REFUSED"
   | "DEPLOYMENT_MISMATCH"
+  | "UNEXPECTED_DEPLOYMENT"
   | "INDEX_MISMATCH"
   | "INVALID_PROOF"
   | "SEED_MISMATCH"

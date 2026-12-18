@@ -154,7 +154,8 @@ function decoded<T>(decode: () => T): T {
  * @param signal Aborts the call.
  * @param timeoutMs How long the call, answer included, may take. Defaults to {@link DEFAULT_OPERATOR_TIMEOUT_MS}.
  * @returns The parsed answer of a successful call.
- * @throws {OperatorFault} UNREACHABLE, TIMEOUT, INVALID_ANSWER or REFUSED with the service's error code.
+ * @throws {OperatorFault} UNREACHABLE, TIMEOUT, INVALID_ANSWER or REFUSED with the service's error code, or with
+ * the HTTP status when the refusal carries none.
  */
 export async function callOperator(
   fetch: Fetch,
@@ -184,7 +185,11 @@ export async function callOperator(
   try {
     answer = await response.json();
   } catch {
-    throw new OperatorFault(timedOut() ? "TIMEOUT" : "INVALID_ANSWER");
+    if (timedOut()) {
+      throw new OperatorFault("TIMEOUT");
+    }
+
+    throw response.ok ? new OperatorFault("INVALID_ANSWER") : new OperatorFault("REFUSED", String(response.status));
   }
 
   if (!response.ok) {

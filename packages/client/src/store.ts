@@ -33,6 +33,9 @@ import { ClientError } from "./errors.js";
 /** The version of the stored attestation format. */
 export const ATTESTATION_FORMAT_VERSION = 1;
 
+/** The largest expiry the contract takes, the largest value of its Uint<64>. */
+const MAX_EXPIRY = 2n ** 64n - 1n;
+
 /** The key prefix under which {@link LocalStorageAttestationStore} keeps attestations. */
 export const DEFAULT_STORAGE_PREFIX = "twdiw-midnight:attestation:";
 
@@ -145,6 +148,7 @@ export function deserializeAttestation(text: string): Attestation {
       json.version !== ATTESTATION_FORMAT_VERSION ||
       typeof json.expiry !== "string" ||
       !/^\d+$/.test(json.expiry) ||
+      BigInt(json.expiry) > MAX_EXPIRY ||
       !Array.isArray(json.signatures) ||
       json.signatures.length > MAX_OPERATORS
     ) {
@@ -165,6 +169,24 @@ export function deserializeAttestation(text: string): Attestation {
   }
 }
 
+/**
+ * Reads a stored attestation, keeping it only if it belongs to the deployment it was stored under.
+ *
+ * @param text The stored JSON text, or undefined if none is kept.
+ * @param deploymentId The 32-byte deployment identifier the text was stored under.
+ * @returns The attestation, or undefined if none is kept or it belongs to another deployment.
+ * @throws {ClientError} INVALID_ATTESTATION if the text is not a stored attestation.
+ */
+function storedAttestation(text: string | undefined, deploymentId: Uint8Array): Attestation | undefined {
+  if (text === undefined) {
+    return undefined;
+  }
+
+  const attestation = deserializeAttestation(text);
+
+  return bytesToHex(attestation.deploymentId) === bytesToHex(deploymentId) ? attestation : undefined;
+}
+
 /** Keeps attestations in memory, for tests and for holders that do not want them to outlive the page. */
 export class MemoryAttestationStore implements AttestationStore {
   private readonly entries = new Map<string, string>();
@@ -173,13 +195,11 @@ export class MemoryAttestationStore implements AttestationStore {
    * Reads the attestation of a deployment.
    *
    * @param deploymentId The 32-byte deployment identifier.
-   * @returns A copy of the attestation, or undefined if none is kept.
+   * @returns A copy of the attestation, or undefined if none is kept or the stored one belongs to another deployment.
    */
   load(deploymentId: Uint8Array): Promise<Attestation | undefined> {
     return settle(() => {
-      const text = this.entries.get(bytesToHex(deploymentId));
-
-      return text === undefined ? undefined : deserializeAttestation(text);
+      return storedAttestation(this.entries.get(bytesToHex(deploymentId)), deploymentId);
     });
   }
 
@@ -236,14 +256,12 @@ export class LocalStorageAttestationStore implements AttestationStore {
    * Reads the attestation of a deployment.
    *
    * @param deploymentId The 32-byte deployment identifier.
-   * @returns The attestation, or undefined if none is kept.
+   * @returns The attestation, or undefined if none is kept or the stored one belongs to another deployment.
    * @throws {ClientError} INVALID_ATTESTATION if the stored value cannot be read.
    */
   load(deploymentId: Uint8Array): Promise<Attestation | undefined> {
     return settle(() => {
-      const text = this.storage.getItem(this.prefix + bytesToHex(deploymentId));
-
-      return text === null ? undefined : deserializeAttestation(text);
+      return storedAttestation(this.storage.getItem(this.prefix + bytesToHex(deploymentId)) ?? undefined, deploymentId);
     });
   }
 

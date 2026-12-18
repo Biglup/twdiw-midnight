@@ -102,11 +102,18 @@ describe("serializeAttestation", () => {
       JSON.stringify({ ...json, version: 2 }),
       JSON.stringify({ ...json, expiry: 5 }),
       JSON.stringify({ ...json, expiry: "-5" }),
+      JSON.stringify({ ...json, expiry: (2n ** 64n).toString() }),
       JSON.stringify({ ...json, seed: "00" }),
       JSON.stringify({ ...json, signatures: [{ announcement: "00", response: "00" }] })
     ]) {
       expect(() => deserializeAttestation(text)).toThrow(ClientError);
     }
+  });
+
+  it("accepts the largest expiry the contract takes", () => {
+    const attestation = { ...sampleAttestation(1), expiry: 2n ** 64n - 1n };
+
+    expect(deserializeAttestation(serializeAttestation(attestation))).toEqual(attestation);
   });
 });
 
@@ -147,7 +154,26 @@ describe.each([
   });
 });
 
+describe("MemoryAttestationStore", () => {
+  it("does not return an attestation kept under another deployment", async () => {
+    const store = new MemoryAttestationStore();
+    const entries = Reflect.get(store, "entries") as Map<string, string>;
+
+    entries.set("00".repeat(32), serializeAttestation(sampleAttestation(1)));
+
+    expect(await store.load(new Uint8Array(32))).toBeUndefined();
+  });
+});
+
 describe("LocalStorageAttestationStore", () => {
+  it("does not return an attestation kept under another deployment", async () => {
+    const storage = new MapStorage();
+
+    storage.setItem(DEFAULT_STORAGE_PREFIX + "00".repeat(32), serializeAttestation(sampleAttestation(1)));
+
+    expect(await new LocalStorageAttestationStore(storage).load(new Uint8Array(32))).toBeUndefined();
+  });
+
   it("writes under the prefix and the deployment identifier", async () => {
     const storage = new MapStorage();
     const attestation = sampleAttestation(1);

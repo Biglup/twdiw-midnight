@@ -354,6 +354,18 @@ describe("prove", () => {
     await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
   });
 
+  it("refuses an attestation made for another deployment with the same operators and threshold", async () => {
+    const data = fixture(3, 2);
+    const holder = signedBy(data, [0, 1, 2]);
+    const other = { ...data.parameters, deploymentId: randomBytes32() };
+    const intended = await TwdiwMidnightSimulator.deploy(data.parameters, holder);
+    const replayed = await TwdiwMidnightSimulator.deploy(other, holder);
+
+    await expect(intended.prove(APP_CONTEXT, VALID_UNTIL, NOW)).resolves.toBeDefined();
+    await expect(replayed.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    expect(replayed.getLedger().nullifiers.isEmpty()).toBe(true);
+  });
+
   it("accepts a time bound up to the attestation expiry while the block time is before it", async () => {
     const data = fixture(3, 2);
     const simulator = await deploySignedBy(data, [0, 1]);

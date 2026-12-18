@@ -187,6 +187,17 @@ describe("core with the contract simulator", () => {
     await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
   });
 
+  it("refuses an attestation made for another deployment with the same operators and threshold", async () => {
+    const setup = deployment(3, 2);
+    const holder = attest(setup, generateHolderSecret(), "0900000000", [0, 1]);
+    const other = { ...setup.parameters, deploymentId: generateHolderSecret() };
+    const intended = await TwdiwMidnightSimulator.deploy(setup.parameters, holder);
+    const replayed = await TwdiwMidnightSimulator.deploy(other, holder);
+
+    await expect(intended.prove(APP_CONTEXT, VALID_UNTIL, NOW)).resolves.toBeDefined();
+    await expect(replayed.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+  });
+
   it("gives one phone number one nullifier per app context whatever operators and holder secret", async () => {
     const setup = deployment(3, 2);
     const first = attest(setup, generateHolderSecret(), "0900000000", [0, 1]);

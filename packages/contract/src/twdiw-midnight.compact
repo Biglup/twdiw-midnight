@@ -1,0 +1,217 @@
+// \file twdiw-midnight.compact
+//
+// \author angel.castillo
+//
+// Copyright 2026 Biglup Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+pragma language_version 0.29;
+
+import CompactStandardLibrary;
+
+export { Maybe, JubjubSchnorrSignature };
+
+// Operator signing keys, one per slot. The contract holds up to 7 slots and only the first
+// operatorCount of them are active. Keys in inactive slots are ignored.
+export sealed ledger operatorKeys: Vector<7, JubjubPoint>;
+
+// Number of active operator slots (n).
+export sealed ledger operatorCount: Uint<8>;
+
+// Number of distinct operators that must sign an attestation (t).
+export sealed ledger threshold: Uint<8>;
+
+// Hash of the name of the only credential type this deployment accepts.
+export sealed ledger credentialType: Bytes<32>;
+
+// Identifier of this deployment. Attestations are bound to it, so they cannot be replayed against
+// another deployment that lists the same operators.
+export sealed ledger deploymentId: Bytes<32>;
+
+// Nullifiers already used. Each one stands for one phone number in one app context.
+export ledger nullifiers: Set<Bytes<32>>;
+
+// What a successful proof returns: the nullifier and the app context it was computed for.
+export struct ProofOutput {
+  nullifier: Bytes<32>;
+  appContext: Bytes<32>;
+}
+
+// The secret the holder committed to when requesting the attestation.
+witness holderSecret(): Bytes<32>;
+
+// The seed the operators derived from the holder's phone number.
+witness attestationSeed(): Bytes<32>;
+
+// Time, in seconds since the Unix epoch, after which the attestation is no longer accepted. It is
+// only checked against the public time bound of a proof and never disclosed.
+witness attestationExpiry(): Uint<64>;
+
+// The signature of the operator in the given slot over the attestation, if the holder has one.
+witness operatorSignature(slot: Uint<8>): Maybe<JubjubSchnorrSignature>;
+
+// Configures the operator set, the threshold and what this deployment accepts.
+//
+// keys: the operator signing keys. The first count slots are active.
+// count: the number of operators n, between 1 and 7.
+// required: the threshold t, between 1 and n.
+// acceptedCredentialType: the hash of the accepted credential type name.
+// id: the deployment identifier.
+constructor(
+  keys: Vector<7, JubjubPoint>,
+  count: Uint<8>,
+  required: Uint<8>,
+  acceptedCredentialType: Bytes<32>,
+  id: Bytes<32>
+) {
+  assert(count <= 7, "Too many operators");
+  assert(required >= 1, "Threshold must be at least 1");
+  assert(required <= count, "Threshold exceeds the number of operators");
+
+  for (const i of 0..7) {
+    if (i < count) {
+      assert(keys[i] != default<JubjubPoint>, "Operator key must not be the identity point");
+    }
+    for (const j of 0..7) {
+      if (i < j && j < count) {
+        assert(keys[i] != keys[j], "Operator keys must be distinct");
+      }
+    }
+  }
+
+  operatorKeys = disclose(keys);
+  operatorCount = disclose(count);
+  threshold = disclose(required);
+  credentialType = disclose(acceptedCredentialType);
+  deploymentId = disclose(id);
+}
+
+// Commitment to the holder secret: persistentHash(HOLDER_TAG, holderSecret), where HOLDER_TAG is
+// "twdiw-midnight:holder:v1" padded with zeros to 32 bytes. The holder binds its presentation to
+// this value and the operators sign it.
+export pure circuit holderCommitment(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "twdiw-midnight:holder:v1"), secret]);
+}
+
+// Message the operators sign: persistentHash(ATTESTATION_TAG, deployment id, holder commitment,
+// seed, expiry, credential type), where ATTESTATION_TAG is "twdiw-midnight:attestation:v1"
+// padded with zeros to 32 bytes.
+export pure circuit attestationMessage(
+  id: Bytes<32>,
+  commitment: Bytes<32>,
+  seed: Bytes<32>,
+  expiry: Uint<64>,
+  acceptedCredentialType: Bytes<32>
+): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Bytes<32>, Bytes<32>, Uint<64>, Bytes<32>]>(
+    [pad(32, "twdiw-midnight:attestation:v1"), id, commitment, seed, expiry, acceptedCredentialType]
+  );
+}
+
+// Schnorr challenge for a signature over an attestation message, exactly as jubjubSchnorrVerify
+// computes it: the transient hash of the announcement, the public key and the one-element
+// message [degradeToTransient(message)], reduced to a Jubjub scalar.
+export pure circuit schnorrChallenge(
+  announcement: JubjubPoint,
+  publicKey: JubjubPoint,
+  message: Bytes<32>
+): JubjubScalar {
+  return transientHash<[Field, Field, Field, Field, Vector<1, Field>]>([
+    jubjubPointX(announcement),
+    jubjubPointY(announcement),
+    jubjubPointX(publicKey),
+    jubjubPointY(publicKey),
+    [degradeToTransient(message)]
+  ]) as JubjubScalar;
+}
+
+// Seed derived from the combined threshold PRF output k * H1(phone number):
+// persistentHash(SEED_TAG, x, y) over the point coordinates, where SEED_TAG is
+// "twdiw-midnight:seed:v1" padded with zeros to 32 bytes.
+export pure circuit deriveSeed(point: JubjubPoint): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Field]>(
+    [pad(32, "twdiw-midnight:seed:v1"), jubjubPointX(point), jubjubPointY(point)]
+  );
+}
+
+// Nullifier of a seed in an app context: persistentHash(NULLIFIER_TAG, seed, app context), where
+// NULLIFIER_TAG is "twdiw-midnight:nullifier:v1" padded with zeros to 32 bytes.
+export pure circuit nullifier(seed: Bytes<32>, appContext: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<3, Bytes<32>>>([pad(32, "twdiw-midnight:nullifier:v1"), seed, appContext]);
+}
+
+// Hash to curve of a phone number (H1): hashToCurve(PHONE_TAG, phone number), where PHONE_TAG is
+// "twdiw-midnight:phone:v1" padded with zeros to 32 bytes and the phone number is its UTF-8
+// text padded with zeros to 32 bytes. The point has no known discrete logarithm.
+export pure circuit hashPhoneNumber(phoneNumber: Bytes<32>): JubjubPoint {
+  return hashToCurve<Vector<2, Bytes<32>>>([pad(32, "twdiw-midnight:phone:v1"), phoneNumber]);
+}
+
+// Returns 1 if the holder has a valid signature from the operator in the given slot over the
+// message, and 0 otherwise. Inactive slots never count. The signature of an inactive slot is checked
+// against standIn, a point with no known discrete logarithm, so every slot runs the same check.
+circuit signatureWeight(
+  slot: Uint<8>,
+  publicKey: JubjubPoint,
+  message: Field,
+  standIn: JubjubPoint
+): Uint<1> {
+  const signature = operatorSignature(slot);
+  const active = slot < operatorCount;
+  const verifyingKey = active ? publicKey : standIn;
+  const valid = jubjubSchnorrVerify<1>([message], signature.value, verifyingKey);
+
+  return active && signature.is_some && valid ? 1 : 0;
+}
+
+// Proves that the holder has an attestation signed by at least t listed operators that is still
+// valid, and has not used it in this app context before. Records the nullifier and discloses only
+// the nullifier, the app context and the time bound.
+//
+// appContext: the app context the nullifier is computed for.
+// validUntil: time, in seconds since the Unix epoch, before which the proof must be included in a
+// block. It must not be later than the attestation expiry, which stays private. The bound is
+// public, so the holder should choose a coarse value near proving time, for example the current
+// time rounded up to the next hour plus one hour. It then reveals only roughly when the proof was
+// made and cannot be used to link proofs made from the same attestation.
+export circuit prove(appContext: Bytes<32>, validUntil: Uint<64>): ProofOutput {
+  const commitment = holderCommitment(holderSecret());
+  const seed = attestationSeed();
+  const expiry = attestationExpiry();
+  const message = degradeToTransient(attestationMessage(deploymentId, commitment, seed, expiry, credentialType));
+  const standIn = hashToCurve<Bytes<32>>(pad(32, "twdiw-midnight:unused-slot:v1"));
+
+  const signatures = signatureWeight(0, operatorKeys[0], message, standIn) +
+    signatureWeight(1, operatorKeys[1], message, standIn) +
+    signatureWeight(2, operatorKeys[2], message, standIn) +
+    signatureWeight(3, operatorKeys[3], message, standIn) +
+    signatureWeight(4, operatorKeys[4], message, standIn) +
+    signatureWeight(5, operatorKeys[5], message, standIn) +
+    signatureWeight(6, operatorKeys[6], message, standIn);
+
+  assert(disclose(signatures >= threshold), "Not enough operator signatures");
+
+  const bound = disclose(validUntil);
+
+  assert(bound <= expiry, "Time bound is after the attestation expiry");
+  assert(blockTimeLt(bound), "Time bound has passed");
+
+  const context = disclose(appContext);
+  const used = disclose(nullifier(seed, context));
+
+  assert(!nullifiers.member(used), "Nullifier already used");
+  nullifiers.insert(used);
+
+  return ProofOutput { nullifier: used, appContext: context };
+}

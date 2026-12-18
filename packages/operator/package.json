@@ -1,0 +1,42 @@
+{
+  "name": "@biglup/twdiw-midnight-operator",
+  "version": "0.1.0",
+  "description": "Attester service that verifies phone number card presentations, contributes a threshold PRF share and signs attestations.",
+  "license": "Apache-2.0",
+  "author": "Biglup Labs",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "twdiw-midnight-operator": "./dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && tsc --noEmit",
+    "test": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && vitest run"
+  },
+  "dependencies": {
+    "@biglup/twdiw-midnight-contract": "0.1.0",
+    "@biglup/twdiw-midnight-core": "0.1.0",
+    "@biglup/twdiw-verify": "file:../../../twdiw-verify/bindings/typescript",
+    "@midnight-ntwrk/compact-runtime": "0.22.0"
+  },
+  "devDependencies": {
+    "@biglup/twdiw-midnight-fixtures": "0.1.0"
+  }
+}

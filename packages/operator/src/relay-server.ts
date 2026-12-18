@@ -1,0 +1,232 @@
+/**
+ * \file relay-server.ts
+ *
+ * \author angel.castillo
+ *
+ * Copyright 2026 Biglup Labs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+import { OperatorError } from "./errors.js";
+import {
+  parseWalletResponse,
+  Relay,
+  REQUEST_OBJECT_MEDIA_TYPE,
+  REQUESTS_PATH,
+  RESPONSES_PATH,
+  WALLET_SUCCESS
+} from "./relay.js";
+import { parseSessionRequest } from "./requests.js";
+import {
+  listen,
+  type Logger,
+  logToStdout,
+  readBody,
+  readJsonBody,
+  type RunningServer,
+  sendJson,
+  SUCCESS_CODE
+} from "./server.js";
+
+/** The path at which the holder client opens a session. */
+export const SESSIONS_PATH = "/v1/sessions";
+
+/** The form of identifiers taken from a path: base64url text of a sensible length. */
+const PATH_PARAMETER = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** What a route answers with: JSON, or a request object for the wallet. */
+type RelayAnswer = { readonly json: unknown } | { readonly requestObject: string };
+
+/** A route of the relay. */
+interface RelayRoute {
+  /** The route as it is logged. A parameter is written as :name and is never logged. */
+  readonly name: string;
+  /** The exact path, or the prefix the parameter follows. */
+  readonly path: string;
+  /** Whether the path ends with a parameter. */
+  readonly hasParameter: boolean;
+  /** The only method the route accepts. */
+  readonly method: "GET" | "POST";
+  /** Answers a request. */
+  readonly handle: (relay: Relay, request: IncomingMessage, parameter: string) => Promise<RelayAnswer>;
+}
+
+/** The routes of the relay. */
+const ROUTES: readonly RelayRoute[] = [
+  {
+    name: SESSIONS_PATH,
+    path: SESSIONS_PATH,
+    hasParameter: false,
+    method: "POST",
+    handle: async (relay, request) => ({ json: relay.open(parseSessionRequest(await readJsonBody(request))) })
+  },
+  {
+    name: SESSIONS_PATH + "/:id",
+    path: SESSIONS_PATH + "/",
+    hasParameter: true,
+    method: "GET",
+    handle: (relay, _request, id) => Promise.resolve({ json: relay.collect(id) })
+  },
+  {
+    name: REQUESTS_PATH + ":state",
+    path: REQUESTS_PATH,
+    hasParameter: true,
+    method: "GET",
+    handle: (relay, _request, state) => Promise.resolve({ requestObject: relay.requestObject(state) })
+  },
+  {
+    name: RESPONSES_PATH,
+    path: RESPONSES_PATH,
+    hasParameter: false,
+    method: "POST",
+    handle: async (relay, request) => {
+      relay.receive(parseWalletResponse(await readBody(request, "application/x-www-form-urlencoded")));
+
+      return { json: WALLET_SUCCESS };
+    }
+  }
+];
+
+/**
+ * Finds the route of a path and its parameter.
+ *
+ * @param path The path of the request.
+ * @returns The route and its parameter, or undefined if no route serves the path.
+ */
+function findRoute(path: string): { route: RelayRoute; parameter: string } | undefined {
+  for (const route of ROUTES) {
+    if (!route.hasParameter && path === route.path) {
+      return { route, parameter: "" };
+    }
+
+    if (route.hasParameter && path.startsWith(route.path) && PATH_PARAMETER.test(path.slice(route.path.length))) {
+      return { route, parameter: path.slice(route.path.length) };
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Sends a request object.
+ *
+ * @param response The response.
+ * @param requestId The request identifier.
+ * @param requestObject The signed request object.
+ */
+function sendRequestObject(response: ServerResponse, requestId: string, requestObject: string): void {
+  response.writeHead(200, {
+    "content-type": REQUEST_OBJECT_MEDIA_TYPE,
+    "cache-control": "no-store",
+    "x-request-id": requestId
+  });
+  response.end(requestObject);
+}
+
+/**
+ * Answers one request and logs its route and result code. Session identifiers and states are part of the
+ * path but are never logged.
+ *
+ * @param relay The relay.
+ * @param log The logger.
+ * @param request The request.
+ * @param response The response.
+ */
+async function handleRequest(
+  relay: Relay,
+  log: Logger,
+  request: IncomingMessage,
+  response: ServerResponse
+): Promise<void> {
+  const requestId = randomUUID();
+  const found = findRoute(new URL(request.url ?? "/", "http://localhost").pathname);
+  let status = 200;
+  let code = SUCCESS_CODE;
+
+  try {
+    if (found === undefined) {
+      throw new OperatorError("NOT_FOUND");
+    }
+
+    if (request.method !== found.route.method) {
+      throw new OperatorError("METHOD_NOT_ALLOWED");
+    }
+
+    const answer = await found.route.handle(relay, request, found.parameter);
+
+    if ("requestObject" in answer) {
+      sendRequestObject(response, requestId, answer.requestObject);
+    } else {
+      sendJson(response, status, requestId, answer.json);
+    }
+  } catch (error) {
+    const refusal = error instanceof OperatorError ? error : new OperatorError("INTERNAL_ERROR");
+    const allow: Record<string, string> =
+      refusal.code === "METHOD_NOT_ALLOWED" && found !== undefined ? { allow: found.route.method } : {};
+
+    status = refusal.status;
+    code = refusal.code;
+    sendJson(
+      response,
+      status,
+      requestId,
+      { requestId, error: refusal.code, ...(refusal.reason === undefined ? {} : { reason: refusal.reason }) },
+      allow
+    );
+  }
+
+  log({ event: "request", requestId, route: found?.route.name ?? "unknown", status, code });
+}
+
+/**
+ * Creates the HTTP service of a presentation relay. Its routes are POST /v1/sessions and
+ * GET /v1/sessions/:id for the holder client, and GET /v1/requests/:state and POST /v1/responses for the
+ * wallet. Nothing a request carries is logged: each request is logged with an identifier, its route
+ * pattern, its status and its result code only.
+ *
+ * @param relay The relay.
+ * @param log Receives the log lines. Defaults to {@link logToStdout}.
+ * @returns The server, not yet listening.
+ */
+export function createRelayServer(relay: Relay, log: Logger = logToStdout): Server {
+  return createServer((request, response) => {
+    void handleRequest(relay, log, request, response);
+  });
+}
+
+/**
+ * Starts the HTTP service of a relay on the address and port of its configuration, or on those given.
+ *
+ * @param relay The relay.
+ * @param options The logger and an address and port that replace the configured ones. Port 0 picks a free one.
+ * @returns The running service.
+ */
+export async function startRelayServer(
+  relay: Relay,
+  options: { readonly log?: Logger; readonly host?: string; readonly port?: number } = {}
+): Promise<RunningServer> {
+  const log = options.log ?? logToStdout;
+  const running = await listen(
+    createRelayServer(relay, log),
+    options.host ?? relay.config.host,
+    options.port ?? relay.config.port
+  );
+
+  log({ event: "relay-listening", clientId: relay.config.clientId, url: running.url });
+
+  return running;
+}

@@ -1,0 +1,53 @@
+{
+  "name": "@biglup/twdiw-midnight-demo",
+  "version": "0.1.0",
+  "description": "Pre-sale page that shows the whole flow: verify with the wallet, receive an attestation, join once.",
+  "license": "Apache-2.0",
+  "author": "Biglup Labs",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "dev:fixtures": "DEMO_FIXTURES=1 vite",
+    "build": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && vite build",
+    "typecheck": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && tsc --noEmit",
+    "test": "npm run compile:fast --workspace=@biglup/twdiw-midnight-contract && vitest run"
+  },
+  "dependencies": {
+    "@biglup/twdiw-midnight-client": "0.1.0",
+    "@biglup/twdiw-midnight-contract": "0.1.0",
+    "@biglup/twdiw-midnight-core": "0.1.0",
+    "@midnight-ntwrk/compact-runtime": "0.22.0",
+    "@midnightntwrk/dapp-connector-api": "4.1.0",
+    "@midnightntwrk/midnight-js-contracts": "6.0.0",
+    "@midnightntwrk/midnight-js-dapp-connector-proof-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-fetch-zk-config-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-http-client-proof-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-indexer-public-data-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-level-private-state-provider": "6.0.0",
+    "@midnightntwrk/midnight-js-protocol": "6.0.0",
+    "@midnightntwrk/midnight-js-types": "6.0.0",
+    "@midnightntwrk/midnight-js-utils": "6.0.0",
+    "assert": "2.1.0",
+    "buffer": "6.0.3",
+    "events": "3.3.0",
+    "qrcode": "1.5.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@biglup/twdiw-midnight-fixtures": "0.1.0",
+    "@biglup/twdiw-midnight-operator": "0.1.0",
+    "@midnightntwrk/wallet-sdk-address-format": "4.0.1",
+    "@testing-library/react": "16.3.3",
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "jsdom": "31.3.0"
+  }
+}

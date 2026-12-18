@@ -1,0 +1,195 @@
+# Integrating the check into an app
+
+An app asks its users to prove, once per app context, that they hold a valid phone number card. This guide is for the
+developer of that app. It assumes a deployment already exists, with its contract address and the addresses of its
+operators and relay. Creating one is in [deploying.md](deploying.md). The browser page in [demo.md](demo.md) is a
+complete example.
+
+The holder side is the `@biglup/twdiw-midnight-client` package of this repository, with the contract package
+`@biglup/twdiw-midnight-contract` for the network. They are workspace packages and are used from this repository.
+
+## App contexts
+
+An app context is a name chosen by the app, such as `show-2027-03-presale`. The name is hashed to 32 bytes:
+
+```ts
+import { appContext } from "@biglup/twdiw-midnight-client";
+
+const context = appContext("show-2027-03-presale");
+```
+
+The contract records a nullifier, which is a hash of the holder's seed and the app context. A holder can prove once for
+each app context of a contract: a second proof in the same context has the same nullifier and the contract refuses it
+with `Nullifier already used`. A different context gives a different nullifier that cannot be linked to the first, so
+the same attestation can be used for any number of apps and sales.
+
+Choose the name to match what must happen once:
+
+- One name for each sale, drop or round. Reusing a name lets nobody who already took part take part again, even in a new
+  round. A new name starts a new round.
+- Make the name specific to the app. Two apps that use the same name on the same contract share their nullifiers, and a
+  holder who joined one cannot join the other.
+- The name is not secret. It is put on the chain as its hash.
+
+A name must not be empty. The nullifiers of a contract are all kept in one set, and different deployments have
+different contracts, so a new deployment starts every holder again.
+
+## Getting an attestation
+
+The holder's device creates a holder, asks the relay for the wallet request, shows it as a QR code, and waits for the
+presentation. It then sends the presentation to the operators for an attestation. The relay protocol is in
+[presentation-relay.md](presentation-relay.md).
+
+```ts
+import {
+  createHolder,
+  LocalStorageAttestationStore,
+  requestAttestation,
+  startPresentation
+} from "@biglup/twdiw-midnight-client";
+
+const operators = ["https://attester-1.example", "https://attester-2.example", "https://attester-3.example"];
+const relayUrl = "https://relay.example";
+
+const holder = createHolder();
+const session = await startPresentation(relayUrl, { holder });
+
+showQrCode(session.link);
+
+const presentation = await session.waitForPresentation();
+const attestation = await requestAttestation({
+  operators,
+  holder,
+  presentation,
+  timestamp: session.timestamp
+});
+
+await new LocalStorageAttestationStore(localStorage).save(attestation);
+```
+
+`requestAttestation` checks that every reachable operator reports the same deployment, asks `t` operators for their PRF
+partials and checks each proof, computes the seed itself, and then asks `t` operators to sign. It accepts a signature
+only if the operator's seed and expiry match its own and the signature verifies under the key the contract lists.
+Operators that fail are skipped and the next one is asked. `fetchOperatorSet` does the first step alone, and returns the
+deployment, which the app can compare with the published `deployment.json`.
+
+An attestation holds the holder's secret, the seed and the signatures. It stays on the device: the store keeps one
+attestation for each deployment, in memory (`MemoryAttestationStore`) or in browser storage
+(`LocalStorageAttestationStore`). Anything that can read that storage can read the secret and spend the attestation.
+The demo keeps it in local storage, which any script on the page's origin can read, as described in [demo.md](demo.md).
+
+An attestation is valid until its expiry, the request time plus the deployment's lifetime rounded down to a whole day.
+`attestation.expiry` is a bigint in seconds since the Unix epoch. After it, the holder presents the card again.
+
+## Proving
+
+Proving needs a connected wallet and the Midnight.js providers. In a browser the wallet comes from the DApp connector;
+on a server or a script the repository's deploy module builds the providers for a seed, as the end to end test does. The
+holder first attaches to the deployed contract, then calls `proveForApp`:
+
+```ts
+import { appContext, proveForApp, witnessesFor } from "@biglup/twdiw-midnight-client";
+import { findHolderContract } from "@biglup/twdiw-midnight-contract/deploy";
+
+const privateStateId = "holder";
+const contract = await findHolderContract(providers, contractAddress, privateStateId, witnessesFor(attestation));
+const proof = await proveForApp({
+  attestation,
+  appContext: appContext("show-2027-03-presale"),
+  contract,
+  providers,
+  privateStateId
+});
+```
+
+`proveForApp` chooses the public time bound, which is the current time rounded up to the next hour plus one hour, hands
+the attestation to the circuit, and submits the transaction. It returns:
+
+| Member | Meaning |
+|--------|---------|
+| `nullifier` | The 32-byte nullifier the contract recorded. |
+| `appContext` | The app context the nullifier was computed for. |
+| `validUntil` | The public time bound of the proof, in seconds. |
+| `txId` | The identifier of the transaction. |
+
+The circuit checks that at least `t` distinct listed operators signed the attestation, that the holder knows the secret
+behind the commitment, that the time bound is not later than the attestation's expiry and is still ahead of the block
+time, and that the nullifier is new. Signatures, seed and expiry stay private. The only public data are the nullifier,
+the app context and the time bound.
+
+A proof takes a few seconds at the proof server and about twenty seconds with balancing, submission and finality on the
+local network. The measurements are in [local-network.md](local-network.md).
+
+### What can go wrong
+
+The client refuses before any proof when the attestation would expire before the time bound, with a `ClientError` of
+code `ATTESTATION_EXPIRED`: the holder gets a fresh attestation. The circuit's own refusals arrive as errors whose
+message is the assertion:
+
+| Message | Meaning |
+|---------|---------|
+| `Nullifier already used` | This phone number already proved in this app context. Show "already registered", not an error. |
+| `Not enough operator signatures` | The attestation does not carry `t` valid signatures from listed operators, for example one from another deployment. |
+| `Time bound is after the attestation expiry` | The attestation is too close to its expiry. |
+| `Time bound has passed` | The transaction was included after its time bound. Try again. |
+
+The other `ClientError` codes of the holder library are:
+
+| Code | Meaning |
+|------|---------|
+| `DEPLOYMENT_MISMATCH` | The operators report different deployments. |
+| `NOT_ENOUGH_OPERATORS` | Fewer than `t` operators gave valid answers. The error lists each skipped operator and why. |
+| `PHONE_NUMBER_UNREADABLE` | The presentation does not disclose a phone number in the deployment's claim. |
+| `INVALID_ATTESTATION` | A stored attestation could not be read. |
+| `STORAGE_UNAVAILABLE` | The browser storage cannot be used. |
+| `RELAY_FAILED` | The relay refused or cannot be reached. |
+| `PRESENTATION_EXPIRED` | The relay forgot the session before the wallet answered. |
+| `PRESENTATION_TIMEOUT` | The wallet did not answer in time. |
+| `PRESENTATION_ABORTED` | The caller aborted the wait. |
+
+Error messages are fixed text. They never hold a phone number or a presentation.
+
+## Reading nullifiers
+
+The contract's public state is read from the indexer. `readLedger` gives the typed state:
+
+```ts
+import { readLedger } from "@biglup/twdiw-midnight-contract/deploy";
+
+const state = await readLedger(providers, contractAddress);
+
+state.nullifiers.member(proof.nullifier);
+state.nullifiers.size();
+```
+
+The state holds the sealed `operatorKeys`, `operatorCount`, `threshold`, `credentialType` and `deploymentId`, and the set
+`nullifiers`. Before trusting a contract address, compare the sealed values with the deployment's published
+`deployment.json`: the operator keys, n, t and the deployment identifier, and that the credential type is the hash of the
+expected name (`credentialTypeId`).
+
+An app that needs to know that a user took part reads their nullifier. Keep in mind what the nullifier is:
+
+- It is public. Everyone can read it from the chain, so it is not a password. An app that uses it to give something to
+  a user should have the user prove first and report the nullifier right after, and then record which user it was given
+  to. Another person who sees the transaction could report it too.
+- It is the same for the same phone number in the same app context, and unlinkable between app contexts and apps.
+- The app learns that a valid card was used once for its context. It does not learn the number, and not which
+  attestation or which operators signed.
+
+Do not treat the check as proof of identity. It says one verified phone number, once. It is meant for neutral uses such
+as pre-sales, limited drops, faucets, airdrops and rate limits.
+
+## Settings the app needs
+
+| Setting | Where it comes from |
+|---------|---------------------|
+| The contract address | The deployer, from the deploy command. |
+| The operator addresses | The deployer. Their order does not matter. |
+| The relay address | The deployer or the operator that runs the relay. |
+| The app context name | The app. |
+| The network and its services | The Midnight network the contract is on. |
+| The compiled circuit keys | Served from the contract package's build, `packages/contract/dist/managed/twdiw-midnight`, for the browser. |
+
+The credential type and the phone claim name are not set in the app. They are part of the deployment and the client
+reads them from the operators. They are assumptions until confirmed against the real card, as [deploying.md](deploying.md)
+explains.

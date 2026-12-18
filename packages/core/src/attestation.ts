@@ -76,14 +76,15 @@ export function attestationMessage(claims: AttestationClaims): Uint8Array {
 }
 
 /**
- * Computes the nullifier of a seed in an app context with the contract's nullifier circuit.
+ * Computes the nullifier of a seed in an app context of a deployment with the contract's nullifier circuit.
  *
+ * @param deploymentId The 32-byte identifier of the deployment.
  * @param seed The 32-byte seed.
  * @param appContext The 32-byte app context.
  * @returns The 32-byte nullifier.
  */
-export function nullifier(seed: Uint8Array, appContext: Uint8Array): Uint8Array {
-  return pureCircuits.nullifier(seed, appContext);
+export function nullifier(deploymentId: Uint8Array, seed: Uint8Array, appContext: Uint8Array): Uint8Array {
+  return pureCircuits.nullifier(deploymentId, seed, appContext);
 }
 
 /**

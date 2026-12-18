@@ -17,6 +17,9 @@
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "source": "./tests/harness.ts"
     }
   },
   "files": [
@@ -33,7 +36,7 @@
   "dependencies": {
     "@biglup/twdiw-midnight-contract": "0.1.0",
     "@biglup/twdiw-midnight-core": "0.1.0",
-    "@biglup/twdiw-verify": "file:../../../twdiw-verify/bindings/typescript",
+    "@biglup/twdiw-verify": "0.1.0",
     "@midnight-ntwrk/compact-runtime": "0.22.0"
   },
   "devDependencies": {

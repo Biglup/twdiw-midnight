@@ -85,7 +85,7 @@ describe("fixtures accepted by twdiw-verify", () => {
   it("accepts a credential", () => {
     const result = verifyCredential(issueCredential({ now: NOW }), { now: NOW });
 
-    expect(result.error).toBe("TWDIW_SUCCESS");
+    expect(result.errorName).toBe("TWDIW_SUCCESS");
     expect(result.credential()?.claims.map((claim) => [claim.name, claim.value])).toEqual([
       ["mobile_number", "0900000000"]
     ]);
@@ -94,7 +94,7 @@ describe("fixtures accepted by twdiw-verify", () => {
   it("accepts a presentation with the right audience, nonce and time", () => {
     const result = verifyPresentation(present(), { audience: AUDIENCE, nonce: NONCE, now: NOW });
 
-    expect(result.error).toBe("TWDIW_SUCCESS");
+    expect(result.errorName).toBe("TWDIW_SUCCESS");
     expect(result.presentation()?.credentials).toHaveLength(1);
   });
 
@@ -118,14 +118,14 @@ describe("fixtures accepted by twdiw-verify", () => {
     const result = verify(present(), { nonce: "other" });
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe("TWDIW_ERROR_NONCE_MISMATCH");
+    expect(result.errorName).toBe("TWDIW_ERROR_NONCE_MISMATCH");
   });
 
   it("rejects a different audience", () => {
     const result = verify(present(), { audience: "https://other.example" });
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe("TWDIW_ERROR_AUDIENCE_MISMATCH");
+    expect(result.errorName).toBe("TWDIW_ERROR_AUDIENCE_MISMATCH");
   });
 
   it("rejects a tampered disclosure", () => {
@@ -135,7 +135,7 @@ describe("fixtures accepted by twdiw-verify", () => {
     const result = verify(present([parts[0], forged, ""].join("~")));
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe("TWDIW_ERROR_ELEMENT_NOT_FOUND");
+    expect(result.errorName).toBe("TWDIW_ERROR_ELEMENT_NOT_FOUND");
   });
 
   it("rejects a tampered signature", () => {
@@ -148,7 +148,7 @@ describe("fixtures accepted by twdiw-verify", () => {
     const result = verify([header, body, toBase64Url(bytes)].join("."));
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe(SIGNATURE_ERROR);
+    expect(result.errorName).toBe(SIGNATURE_ERROR);
   });
 
   it("rejects a tampered issuer signature under a valid holder signature", () => {
@@ -162,7 +162,7 @@ describe("fixtures accepted by twdiw-verify", () => {
     const result = verify(present(forged));
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe(SIGNATURE_ERROR);
+    expect(result.errorName).toBe(SIGNATURE_ERROR);
   });
 
   it("rejects a nonce rewritten inside the signed payload", () => {
@@ -172,7 +172,7 @@ describe("fixtures accepted by twdiw-verify", () => {
     const result = verify(rewritten, { nonce: "forged-nonce" });
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe(SIGNATURE_ERROR);
+    expect(result.errorName).toBe(SIGNATURE_ERROR);
   });
 
   it("leaves trust in the issuer key to the caller", () => {
@@ -189,8 +189,8 @@ describe("fixtures accepted by twdiw-verify", () => {
   it("rejects an expired credential", () => {
     const credential = issueCredential({ notBefore: NOW - 1000, expiresAt: NOW - 10 });
 
-    expect(verifyCredential(credential, { now: NOW }).error).toBe("TWDIW_ERROR_EXPIRED");
-    expect(verify(present(credential)).error).toBe("TWDIW_ERROR_EXPIRED");
+    expect(verifyCredential(credential, { now: NOW }).errorName).toBe("TWDIW_ERROR_EXPIRED");
+    expect(verify(present(credential)).errorName).toBe("TWDIW_ERROR_EXPIRED");
   });
 
   it("rejects an expired presentation", () => {
@@ -204,7 +204,7 @@ describe("fixtures accepted by twdiw-verify", () => {
     const result = verify(presentation);
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe("TWDIW_ERROR_EXPIRED");
+    expect(result.errorName).toBe("TWDIW_ERROR_EXPIRED");
   });
 
   it("accepts a stale presentation because freshness is left to the caller", () => {
@@ -217,7 +217,7 @@ describe("fixtures accepted by twdiw-verify", () => {
     });
     const result = verify(presentation);
 
-    expect(result.error).toBe("TWDIW_SUCCESS");
+    expect(result.errorName).toBe("TWDIW_SUCCESS");
     expect(result.presentation()?.notBefore).toBe(BigInt(stale));
   });
 
@@ -232,14 +232,14 @@ describe("fixtures accepted by twdiw-verify", () => {
     const result = verify(presentation);
 
     expect(result.valid).toBe(false);
-    expect(result.error).toBe("TWDIW_ERROR_HOLDER_MISMATCH");
+    expect(result.errorName).toBe("TWDIW_ERROR_HOLDER_MISMATCH");
   });
 
   it("accepts a credential that withholds the phone number", () => {
     const credential = issueCredential({ now: NOW, withholdPhoneNumber: true });
     const result = verify(present(credential));
 
-    expect(result.error).toBe("TWDIW_SUCCESS");
+    expect(result.errorName).toBe("TWDIW_SUCCESS");
     expect(result.presentation()?.credentials[0]?.claims).toEqual([]);
   });
 
@@ -261,10 +261,10 @@ describe("fixtures accepted by twdiw-verify", () => {
     const active = check([0, 8]);
     const revoked = check([7]);
 
-    expect(active.error).toBe("TWDIW_SUCCESS");
+    expect(active.errorName).toBe("TWDIW_SUCCESS");
     expect(active.valid).toBe(true);
     expect(active.set).toBe(false);
-    expect(revoked.error).toBe("TWDIW_SUCCESS");
+    expect(revoked.errorName).toBe("TWDIW_SUCCESS");
     expect(revoked.valid).toBe(true);
     expect(revoked.set).toBe(true);
   });

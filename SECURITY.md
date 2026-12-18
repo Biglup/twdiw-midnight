@@ -25,7 +25,7 @@ The full design is in [DESIGN.md](DESIGN.md). In short:
 | `t` or more operators colluding | Can create fake attestations and can recover phone numbers by brute force. Operators must be independent of each other |
 | An operator sees the presentation | Sees the phone number while checking, as any verifier does. It must not store it |
 | An observer of the chain | Sees unlinkable nullifiers only |
-| Apps comparing records | Each app context has its own nullifier |
+| Apps comparing records | Each deployment and app context has its own nullifier |
 | A holder claims twice | The same number gives the same seed and the same nullifier, so the contract refuses it |
 | A holder reissues the card | Same number, same seed. Uniqueness does not depend on the holder key |
 | A credential revoked after attestation | Accepted until the attestation expires |

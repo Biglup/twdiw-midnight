@@ -22,8 +22,8 @@ import { credentialTypeId, type HolderPrivateState, operatorSlots } from "@biglu
 import { TwdiwMidnightSimulator } from "@biglup/twdiw-midnight-contract/simulator";
 import { createPresentation, type CredentialOptions, issueCredential } from "@biglup/twdiw-midnight-fixtures";
 import type { GeneratedDeployment } from "@biglup/twdiw-midnight-operator";
+import { AUDIENCE, NOW } from "@biglup/twdiw-midnight-operator/testing";
 
-import { AUDIENCE, NOW } from "../../operator/tests/harness.js";
 import {
   type Attestation,
   type Fetch,

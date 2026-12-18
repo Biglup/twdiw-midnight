@@ -27,8 +27,6 @@ import {
   scalarToHex,
   verifyAttestationSignature
 } from "@biglup/twdiw-midnight-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
 import {
   LIFETIME_SECONDS,
   NOW,
@@ -36,7 +34,9 @@ import {
   startOperators,
   StatusFixtures,
   testDeployment
-} from "../../operator/tests/harness.js";
+} from "@biglup/twdiw-midnight-operator/testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import {
   appContext,
   type Attestation,
@@ -262,7 +262,7 @@ describe("requestAttestation", () => {
     };
     const proof = await proveForApp(options);
 
-    expect(proof.nullifier).toEqual(nullifier(attestation.seed, context));
+    expect(proof.nullifier).toEqual(nullifier(generated.deployment.deploymentId, attestation.seed, context));
     expect(proof.appContext).toEqual(context);
     expect(proof.txId).toBe("tx-1");
     expect(states.size).toBe(1);

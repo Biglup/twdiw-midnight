@@ -28,6 +28,6 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@biglup/twdiw-verify": "file:../../../twdiw-verify/bindings/typescript"
+    "@biglup/twdiw-verify": "0.1.0"
   }
 }

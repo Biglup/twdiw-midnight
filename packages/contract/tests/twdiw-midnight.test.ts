@@ -280,7 +280,9 @@ describe("prove", () => {
 
     const { output } = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
 
-    expect(output.nullifier).toEqual(pureCircuits.nullifier(data.holder.seed, APP_CONTEXT));
+    expect(output.nullifier).toEqual(
+      pureCircuits.nullifier(data.parameters.deploymentId, data.holder.seed, APP_CONTEXT)
+    );
     expect(simulator.getLedger().nullifiers.member(output.nullifier)).toBe(true);
   });
 
@@ -420,7 +422,7 @@ describe("prove", () => {
 
     const result = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
     const after = simulator.getLedger();
-    const nullifier = pureCircuits.nullifier(holder.seed, APP_CONTEXT);
+    const nullifier = pureCircuits.nullifier(data.parameters.deploymentId, holder.seed, APP_CONTEXT);
     const publicData = publicDataOf(result);
 
     expect(result.output).toEqual({ nullifier, appContext: APP_CONTEXT });
@@ -513,8 +515,16 @@ describe("pure circuits", () => {
   it("separates the holder commitment from the other hashes", () => {
     const value = randomBytes32();
 
-    expect(pureCircuits.holderCommitment(value)).not.toEqual(pureCircuits.nullifier(value, new Uint8Array(32)));
+    expect(pureCircuits.holderCommitment(value)).not.toEqual(pureCircuits.nullifier(value, value, new Uint8Array(32)));
     expect(pureCircuits.holderCommitment(value)).toHaveLength(32);
+  });
+
+  it("binds the nullifier to the deployment", () => {
+    const seed = randomBytes32();
+
+    expect(pureCircuits.nullifier(randomBytes32(), seed, APP_CONTEXT)).not.toEqual(
+      pureCircuits.nullifier(randomBytes32(), seed, APP_CONTEXT)
+    );
   });
 });
 

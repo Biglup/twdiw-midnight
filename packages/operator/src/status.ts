@@ -184,7 +184,7 @@ export async function checkCredentialStatus(
     });
 
     if (!result.valid) {
-      throw new OperatorError("STATUS_LIST_INVALID", result.error);
+      throw new OperatorError("STATUS_LIST_INVALID", result.errorName);
     }
 
     if (result.set) {

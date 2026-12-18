@@ -138,8 +138,10 @@ describe("core with the contract simulator", () => {
     const simulator = await TwdiwMidnightSimulator.deploy(setup.parameters, holder);
     const { output } = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
 
-    expect(output.nullifier).toEqual(nullifier(holder.seed, APP_CONTEXT));
-    expect(simulator.getLedger().nullifiers.member(nullifier(holder.seed, APP_CONTEXT))).toBe(true);
+    expect(output.nullifier).toEqual(nullifier(setup.parameters.deploymentId, holder.seed, APP_CONTEXT));
+    expect(
+      simulator.getLedger().nullifiers.member(nullifier(setup.parameters.deploymentId, holder.seed, APP_CONTEXT))
+    ).toBe(true);
   });
 
   it("accepts every choice of t of n operators", async () => {
@@ -201,7 +203,7 @@ describe("core with the contract simulator", () => {
 
     const { output } = await simulator.prove(OTHER_APP_CONTEXT, VALID_UNTIL, NOW);
 
-    expect(output.nullifier).toEqual(nullifier(second.seed, OTHER_APP_CONTEXT));
+    expect(output.nullifier).toEqual(nullifier(setup.parameters.deploymentId, second.seed, OTHER_APP_CONTEXT));
   });
 
   it("gives different phone numbers different nullifiers", async () => {
@@ -215,6 +217,6 @@ describe("core with the contract simulator", () => {
 
     const { output } = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
 
-    expect(output.nullifier).not.toEqual(nullifier(first.seed, APP_CONTEXT));
+    expect(output.nullifier).not.toEqual(nullifier(setup.parameters.deploymentId, first.seed, APP_CONTEXT));
   });
 });

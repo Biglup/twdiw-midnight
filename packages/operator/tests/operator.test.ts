@@ -275,7 +275,7 @@ describe("operator service", () => {
     const nullifierOut = await proveWithContract(deployment, holder, signed);
     const seed = new Uint8Array(Buffer.from(signed[0]?.seed ?? "", "hex"));
 
-    expect(nullifierOut).toEqual(nullifier(seed, APP_CONTEXT));
+    expect(nullifierOut).toEqual(nullifier(deployment.deployment.deploymentId, seed, APP_CONTEXT));
   });
 
   it("gives the same seed for the same phone number from any set of operators", async () => {

@@ -25,7 +25,7 @@ See [DESIGN.md](DESIGN.md) for the full design and threat model, and [RESEARCH.m
 
 ## Quickstart
 
-Requirements: Node 22 (see `.nvmrc`), the Compact developer tool with toolchain 0.37.0 on the `PATH`, Docker for the local network, and a checkout of [twdiw-verify](https://github.com/Biglup/twdiw-verify) next to this repository with its TypeScript binding built, since `@biglup/twdiw-verify` is resolved from it.
+Requirements: Node 22 (see `.nvmrc`), the Compact developer tool with toolchain 0.37.0 on the `PATH` and Docker for the local network. The verifier binding `@biglup/twdiw-verify` is installed from npm with the other dependencies.
 
 Install, build and test:
 

@@ -73,6 +73,12 @@ only if the operator's seed and expiry match its own and the signature verifies 
 Operators that fail are skipped and the next one is asked. `fetchOperatorSet` does the first step alone, and returns the
 deployment, which the app can compare with the published `deployment.json`.
 
+Both take an optional `expectedDeploymentId`, the deployment identifier of the published `deployment.json` as
+hexadecimal digits. With it, an operator that reports another deployment is skipped with the reason
+`UNEXPECTED_DEPLOYMENT` instead of being trusted or stopping the flow. A value that is not 32 bytes of hexadecimal digits
+is refused with an error before any operator is called. Both also take `timeoutMs`, how long each call to
+an operator may take before it is skipped as `TIMEOUT`; it defaults to 15 seconds.
+
 An attestation holds the holder's secret, the seed and the signatures. It stays on the device: the store keeps one
 attestation for each deployment, in memory (`MemoryAttestationStore`) or in browser storage
 (`LocalStorageAttestationStore`). Anything that can read that storage can read the secret and spend the attestation.

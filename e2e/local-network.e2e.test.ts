@@ -27,12 +27,13 @@ import {
   requestAttestation,
   witnessesFor
 } from "@biglup/twdiw-midnight-client";
-import { credentialTypeId, type HolderPrivateState } from "@biglup/twdiw-midnight-contract";
+import { credentialTypeId, type HolderPrivateState, proofTimeBound } from "@biglup/twdiw-midnight-contract";
 import {
   type ConnectedWallet,
   connectWallet,
   createProviders,
   findHolderContract,
+  HolderContract,
   type HolderContractHandle,
   LOCAL_DEV_SEED,
   LOCAL_NETWORK,
@@ -62,6 +63,7 @@ import {
   type StatusFetcher,
   writeDeployment
 } from "@biglup/twdiw-midnight-operator";
+import { createUnprovenCallTx, ProviderFailedError, submitTx } from "@midnightntwrk/midnight-js-contracts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,6 +83,12 @@ const PRESALE = "show-2027-03-presale";
 
 /** Another app context the same attestation proves to. */
 const OTHER_DROP = "drop-2027-04-limited";
+
+/** The app context a client that skips the local nullifier check claims twice. */
+const FAUCET = "faucet-2027-05-daily";
+
+/** How the node refuses a transaction whose guaranteed part reads a ledger value other than the one it was built on. */
+const NODE_REFUSAL = "1010: Invalid Transaction: Custom error: 104";
 
 /**
  * Serves the fixture issuer's status list and key set from memory, so the operators check revocation
@@ -126,6 +134,44 @@ function timeProofs(providers: TwdiwMidnightProviders, durations: number[]): Twd
       }
     }
   };
+}
+
+/**
+ * Runs the prove circuit locally against the current ledger and builds the unproven call transaction,
+ * without proving or submitting it. Two claims built this way before either is submitted carry the same
+ * nullifier, as a client that skips the local check would send them.
+ *
+ * @param providers The holder's providers, with the attestation stored under the private state identifier.
+ * @param contractAddress The address of the contract.
+ * @param context The 32-byte app context.
+ * @returns The unproven call transaction and the nullifier it publishes.
+ */
+async function buildClaim(providers: TwdiwMidnightProviders, contractAddress: string, context: Uint8Array) {
+  const call = await createUnprovenCallTx(providers, {
+    compiledContract: HolderContract,
+    contractAddress,
+    circuitId: "prove",
+    args: [context, proofTimeBound(BigInt(Math.floor(Date.now() / 1000)))],
+    privateStateId: PRIVATE_STATE_ID
+  });
+
+  return { unprovenTx: call.private.unprovenTx, nullifier: call.private.result.nullifier };
+}
+
+/**
+ * Lists the messages of an error and of each error in its cause chain, outermost first.
+ *
+ * @param error The error.
+ * @returns The messages.
+ */
+function causeMessages(error: unknown): string[] {
+  const messages: string[] = [];
+
+  for (let current = error; current instanceof Error; current = current.cause) {
+    messages.push(current.message);
+  }
+
+  return messages;
 }
 
 describe("a 2 of 3 deployment on a local Midnight network", () => {
@@ -265,5 +311,25 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
     expect(proof.nullifier).not.toEqual(presaleProof.nullifier);
     expect(state.nullifiers.member(proof.nullifier)).toBe(true);
     expect(state.nullifiers.size()).toBe(2n);
+  });
+
+  it("refuses on chain a claim whose nullifier was recorded after it was built", async () => {
+    const first = await buildClaim(providers, contractAddress, appContext(FAUCET));
+    const replay = await buildClaim(providers, contractAddress, appContext(FAUCET));
+
+    expect(replay.nullifier).toEqual(first.nullifier);
+
+    await submitTx(providers, { unprovenTx: first.unprovenTx, circuitId: "prove" });
+    expect((await readLedger(providers, contractAddress)).nullifiers.member(first.nullifier)).toBe(true);
+
+    const started = performance.now();
+    const refusal = await submitTx(providers, { unprovenTx: replay.unprovenTx, circuitId: "prove" }).catch(
+      (error: unknown) => error
+    );
+    process.stdout.write(`Submitting the replayed claim took ${(performance.now() - started).toFixed(0)} ms\n`);
+
+    expect(refusal).toBeInstanceOf(ProviderFailedError);
+    expect(causeMessages(refusal).join("\n")).toContain(NODE_REFUSAL);
+    expect((await readLedger(providers, contractAddress)).nullifiers.size()).toBe(3n);
   });
 });

@@ -179,6 +179,44 @@ describe("fetchOperatorSet", () => {
       { url: url(3), stage: "info", reason: "UNREACHABLE" }
     ]);
   });
+
+  it("skips an operator that reports another deployment than the expected one", async () => {
+    const otherId = "ff".repeat(32);
+    const { fetch } = recordingFetch([
+      {
+        url: url(2),
+        path: "/v1/info",
+        change: (body) => ({ ...body, deployment: { ...(body["deployment"] as object), deploymentId: otherId } })
+      }
+    ]);
+    const expectedDeploymentId = bytesToHex(generated.deployment.deploymentId).toUpperCase();
+    const set = await fetchOperatorSet({ operators: urls, fetch, expectedDeploymentId });
+
+    expect(set.endpoints.map((endpoint) => endpoint.index)).toEqual([1, 3]);
+    expect(set.failures).toEqual([{ url: url(2), stage: "info", reason: "UNEXPECTED_DEPLOYMENT" }]);
+  });
+
+  it("gives up when too few operators report the expected deployment", async () => {
+    const error = await clientError(fetchOperatorSet({ operators: urls, expectedDeploymentId: "ff".repeat(32) }));
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.message).toBe("NOT_ENOUGH_OPERATORS: No operator reported the expected deployment");
+    expect(error.failures).toEqual(
+      urls.map((address) => ({ url: address, stage: "info", reason: "UNEXPECTED_DEPLOYMENT" }))
+    );
+  });
+
+  it.each([
+    ["a 0x prefix", `0x${bytesToHex(generated.deployment.deploymentId)}`],
+    ["31 bytes", bytesToHex(generated.deployment.deploymentId.subarray(1))]
+  ])("rejects an expected deployment id with %s before calling any operator", async (_, expectedDeploymentId) => {
+    const recorder = recordingFetch();
+    const promise = fetchOperatorSet({ operators: urls, fetch: recorder.fetch, expectedDeploymentId });
+
+    await expect(promise).rejects.toThrow("Expected deployment id must be 32 bytes as hexadecimal digits");
+    await expect(promise).rejects.not.toBeInstanceOf(ClientError);
+    expect(recorder.requested).toEqual([]);
+  });
 });
 
 describe("requestAttestation", () => {
@@ -402,6 +440,29 @@ describe("requestAttestation", () => {
     );
 
     expect(error.code).toBe("PHONE_NUMBER_UNREADABLE");
+    expect(recorder.requested.every((address) => address.endsWith("/v1/info"))).toBe(true);
+  });
+
+  it("passes the expected deployment on and stops before any share when no operator reports it", async () => {
+    const holder = createHolder();
+    const recorder = recordingFetch();
+    const error = await clientError(
+      requestAttestation({
+        operators: urls,
+        holder,
+        presentation: presentationFor(generated, holder),
+        timestamp: NOW,
+        fetch: recorder.fetch,
+        expectedDeploymentId: "ff".repeat(32)
+      })
+    );
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.failures.map((failure) => failure.reason)).toEqual([
+      "UNEXPECTED_DEPLOYMENT",
+      "UNEXPECTED_DEPLOYMENT",
+      "UNEXPECTED_DEPLOYMENT"
+    ]);
     expect(recorder.requested.every((address) => address.endsWith("/v1/info"))).toBe(true);
   });
 });

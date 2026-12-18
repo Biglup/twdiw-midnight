@@ -28,7 +28,7 @@ npm run env:down    # stop and remove the services
 
 ### Deploying
 
-`npm run deploy` builds the contract package and deploys the contract with the values of the public deployment file that `twdiw-midnight-operator keygen` writes: the operator signing keys in index order (n is their number), the threshold t, the accepted credential type and the deployment identifier. It prints the contract address on its last line. Pass the deployment file as an absolute path: npm runs the script from the nearest directory with a `package.json`, so a relative path is resolved against that directory, which may not be the one the command was typed in.
+`npm run deploy` builds the contract package and deploys the contract with the values of the public deployment file that `twdiw-midnight-operator keygen` writes: the operator signing keys in index order (n is their number), the threshold t, the accepted credential type and the deployment identifier. It prints the contract address on its last line. A relative path to the deployment file is resolved against the folder the command was run from; use an absolute path in scripts that may run from another folder.
 
 The services default to the local ones and can be changed with `--network-id`, `--indexer`, `--indexer-ws`, `--node`, `--node-ws` and `--proof-server`. The wallet seed comes from `TWDIW_DEPLOYER_SEED`; on the local network it defaults to the dev preset seed, and on any other network it is required.
 
@@ -45,6 +45,7 @@ The deployer's contract maintenance key is kept in memory only and dropped when 
 5. Attach the holder to the contract with `findHolderContract` and prove for the app context `show-2027-03-presale`. The nullifier is recorded.
 6. Prove again with the same attestation for the same app context. The circuit refuses it with "Nullifier already used" before any proof is made.
 7. Prove for another app context. It succeeds with a different nullifier.
+8. Build two claims for a third app context against the same ledger state, before either is submitted, so both carry the same nullifier. Submit the first. The node refuses the second when it enters the mempool, because the contract's nullifier check fails when the node runs it again, and the ledger keeps one nullifier for that app context. This is what stops a client that skips the local check.
 
 ## Circuit size
 

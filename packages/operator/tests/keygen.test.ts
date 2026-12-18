@@ -20,12 +20,13 @@
 
 import { nullifier, parseDeployment, scalarToHex } from "@biglup/twdiw-midnight-core";
 import { TEST_ISSUER_KEY } from "@biglup/twdiw-midnight-fixtures";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  CONFIG_PATH_VARIABLE,
   type CliContext,
   DEALER_WARNING,
   DEPLOYMENT_FILE,
@@ -60,9 +61,10 @@ interface Captured {
  * Creates a command line context that records what is written.
  *
  * @param env The environment variables.
+ * @param cwd The directory relative paths are resolved against.
  * @returns The context and the records.
  */
-function capture(env: Record<string, string> = {}): Captured {
+function capture(env: Record<string, string> = {}, cwd: string = process.cwd()): Captured {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const logs: LogEntry[] = [];
@@ -75,6 +77,7 @@ function capture(env: Record<string, string> = {}): Captured {
       stdout: (text) => stdout.push(text),
       stderr: (text) => stderr.push(text),
       env,
+      cwd,
       log: (entry) => logs.push(entry)
     }
   };
@@ -171,6 +174,14 @@ describe("keygen", () => {
     expect(await readFile(join(directory, operatorFileName(1)), "utf8")).toBe(before);
   });
 
+  it("writes nothing when any of its files already exists", async () => {
+    await writeFile(join(directory, operatorFileName(2)), "kept\n");
+
+    await expect(runCli(keygenArgs(directory, 3, 2), capture().context)).rejects.toThrow(operatorFileName(2));
+    expect(await readdir(directory)).toEqual([operatorFileName(2)]);
+    expect(await readFile(join(directory, operatorFileName(2)), "utf8")).toBe("kept\n");
+  });
+
   it("refuses a threshold above the number of operators and missing options", async () => {
     await expect(runCli(keygenArgs(directory, 2, 3), capture().context)).rejects.toThrow("Threshold");
     await expect(runCli(["keygen", "--n", "2", "--t", "2"], capture().context)).rejects.toThrow("--audience");
@@ -196,6 +207,56 @@ describe("keygen", () => {
     } finally {
       await running.close();
     }
+  });
+
+  it("resolves a relative output path against the working directory", async () => {
+    const relative = capture({}, directory);
+
+    await runCli(keygenArgs("relative-out", 1, 1), relative.context);
+
+    const expected = [DEPLOYMENT_FILE, operatorFileName(1)].map((name) => join(directory, "relative-out", name));
+
+    expect(relative.stdout.join("")).toBe(expected.map((path) => path + "\n").join(""));
+    await expect(stat(expected[1] ?? "")).resolves.toBeDefined();
+  });
+
+  it("leaves an absolute output path unchanged", async () => {
+    const absolute = capture({}, join(directory, "elsewhere"));
+
+    await runCli(keygenArgs(join(directory, "absolute-out"), 1, 1), absolute.context);
+    await expect(stat(join(directory, "absolute-out", DEPLOYMENT_FILE))).resolves.toBeDefined();
+    await expect(stat(join(directory, "elsewhere"))).rejects.toThrow();
+  });
+
+  it("starts from a relative configuration option resolved against the working directory", async () => {
+    await runCli(keygenArgs("relative-out", 1, 1), capture({}, directory).context);
+
+    const run = capture({ [PORT_VARIABLE]: "0" }, directory);
+    const running = await runCli(["start", "--config", join("relative-out", operatorFileName(1))], run.context);
+
+    if (running === undefined) {
+      throw new Error("The service did not start");
+    }
+
+    await running.close();
+    expect(run.logs[0]).toMatchObject({ event: "listening", index: 1 });
+  });
+
+  it("starts from a relative configuration path in the environment resolved against the working directory", async () => {
+    await runCli(keygenArgs("relative-out", 1, 1), capture({}, directory).context);
+
+    const run = capture(
+      { [CONFIG_PATH_VARIABLE]: join("relative-out", operatorFileName(1)), [PORT_VARIABLE]: "0" },
+      directory
+    );
+    const running = await runCli(["start"], run.context);
+
+    if (running === undefined) {
+      throw new Error("The service did not start");
+    }
+
+    await running.close();
+    expect(run.logs[0]).toMatchObject({ event: "listening", index: 1 });
   });
 
   it("refuses an unknown command or a missing configuration", async () => {

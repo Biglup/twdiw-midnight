@@ -19,6 +19,7 @@
  */
 
 import { hexToBytes } from "@biglup/twdiw-midnight-core";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { CONFIG_PATH_VARIABLE, type Environment, loadOperatorConfig } from "./config.js";
@@ -69,6 +70,8 @@ export interface CliContext {
   readonly stderr: (text: string) => void;
   /** The environment variables. */
   readonly env: Environment;
+  /** The directory relative paths are resolved against. */
+  readonly cwd: string;
   /** Receives the service log. Defaults to JSON lines on standard output. */
   readonly log?: Logger;
 }
@@ -148,7 +151,7 @@ async function keygen(args: readonly string[], context: CliContext): Promise<voi
     ...(clockSkew === undefined ? {} : { clockSkewSeconds: wholeNumber("clock-skew", clockSkew) }),
     ...(deploymentId === undefined ? {} : { deploymentId: hexToBytes("--deployment-id", deploymentId, 32) })
   });
-  const paths = await writeDeployment(required(values, "out"), generated);
+  const paths = await writeDeployment(resolve(context.cwd, required(values, "out")), generated);
 
   context.stderr(DEALER_WARNING + "\n");
 
@@ -172,7 +175,7 @@ async function start(args: readonly string[], context: CliContext): Promise<Runn
     throw new Error(`--config or ${CONFIG_PATH_VARIABLE} is required`);
   }
 
-  const operator = await Operator.create(await loadOperatorConfig(path, context.env));
+  const operator = await Operator.create(await loadOperatorConfig(resolve(context.cwd, path), context.env));
 
   return startOperatorServer(operator, context.log === undefined ? {} : { log: context.log });
 }
@@ -188,7 +191,7 @@ async function relayKey(args: readonly string[], context: CliContext): Promise<v
   const { values } = parseArgs({ args: [...args], strict: true, options: { out: { type: "string" } } });
   const key = generateRelayKey();
 
-  await writeRelayKey(required(values, "out"), key);
+  await writeRelayKey(resolve(context.cwd, required(values, "out")), key);
   context.stdout(clientIdOf(parseRelaySigningKey(key)) + "\n");
 }
 
@@ -207,7 +210,7 @@ async function relay(args: readonly string[], context: CliContext): Promise<Runn
     throw new Error(`--config or ${RELAY_CONFIG_PATH_VARIABLE} is required`);
   }
 
-  const running = await Relay.create(await loadRelayConfig(path, context.env));
+  const running = await Relay.create(await loadRelayConfig(resolve(context.cwd, path), context.env));
 
   return startRelayServer(running, context.log === undefined ? {} : { log: context.log });
 }

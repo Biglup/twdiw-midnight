@@ -28,6 +28,7 @@ import {
   createTestKey,
   createStatusList,
   issueCredential,
+  STATUS_LIST_BYTES,
   statusListKeySet,
   toBase64Url,
   TEST_ISSUER_KEY
@@ -150,6 +151,20 @@ describe("fixtures accepted by twdiw-verify", () => {
     expect(result.error).toBe(SIGNATURE_ERROR);
   });
 
+  it("rejects a tampered issuer signature under a valid holder signature", () => {
+    const [jwt, ...rest] = issueCredential({ now: NOW }).split("~");
+    const [header, body, signature] = (jwt ?? "").split(".");
+    const bytes = Buffer.from(signature ?? "", "base64url");
+
+    bytes[32] = (bytes[32] ?? 0) ^ 0x01;
+
+    const forged = [[header, body, toBase64Url(bytes)].join("."), ...rest].join("~");
+    const result = verify(present(forged));
+
+    expect(result.valid).toBe(false);
+    expect(result.error).toBe(SIGNATURE_ERROR);
+  });
+
   it("rejects a nonce rewritten inside the signed payload", () => {
     const rewritten = rewritePayload(present(), (payload) => {
       payload["nonce"] = "forged-nonce";
@@ -252,6 +267,13 @@ describe("fixtures accepted by twdiw-verify", () => {
     expect(revoked.error).toBe("TWDIW_SUCCESS");
     expect(revoked.valid).toBe(true);
     expect(revoked.set).toBe(true);
+  });
+
+  it("rejects a revoked index that is negative, fractional or beyond the list", () => {
+    expect(() => createStatusList({ revokedIndexes: [-1], now: NOW })).toThrow(RangeError);
+    expect(() => createStatusList({ revokedIndexes: [1.5], now: NOW })).toThrow(RangeError);
+    expect(() => createStatusList({ revokedIndexes: [STATUS_LIST_BYTES * 8], now: NOW })).toThrow(RangeError);
+    expect(() => createStatusList({ revokedIndexes: [0, STATUS_LIST_BYTES * 8 - 1], now: NOW })).not.toThrow();
   });
 
   it("derives the did:key of the published test issuer key", () => {

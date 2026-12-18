@@ -1,5 +1,5 @@
 /**
- * \file twdiw-midnight.simulator.ts
+ * \file simulator.ts
  *
  * \author angel.castillo
  *
@@ -44,7 +44,7 @@ import {
   type ProofOutput,
   pureCircuits,
   witnesses
-} from "../src/index.js";
+} from "./index.js";
 
 /** A test-only operator signing key pair. */
 export interface OperatorKeyPair {
@@ -103,7 +103,7 @@ export function signAttestation(secretKey: bigint, message: Uint8Array): JubjubS
 
 /**
  * Runs the contract in memory. Each call is its own transaction: on success the public and private state
- * move forward, and on a failed assertion nothing changes.
+ * move forward, and on a failed assertion nothing changes. It is a test helper, not meant for production use.
  */
 export class TwdiwMidnightSimulator {
   readonly contract = new Contract<HolderPrivateState>(witnesses);

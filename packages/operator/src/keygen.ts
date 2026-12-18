@@ -26,7 +26,7 @@ import {
   parseDeployment
 } from "@biglup/twdiw-midnight-core";
 import { randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -148,8 +148,30 @@ export function operatorFileName(index: number): string {
 }
 
 /**
+ * Tells whether something exists at a path, a broken link included.
+ *
+ * @param path The path.
+ * @returns True if the path exists.
+ * @throws {Error} If the path cannot be examined for another reason than not existing.
+ */
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+
+    throw error;
+  }
+}
+
+/**
  * Writes a generated deployment to a directory: the public deployment file and one configuration file per
- * operator, readable by the owner only. Existing files are never overwritten.
+ * operator, readable by the owner only. Existing files are never overwritten: if any of the files exists, nothing
+ * is written.
  *
  * @param directory The output directory, created if missing.
  * @param generated The generated deployment.
@@ -157,23 +179,30 @@ export function operatorFileName(index: number): string {
  * @throws {Error} If a file exists or cannot be written.
  */
 export async function writeDeployment(directory: string, generated: GeneratedDeployment): Promise<string[]> {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const files = [
+    {
+      path: join(directory, DEPLOYMENT_FILE),
+      text: JSON.stringify(deploymentToJson(generated.deployment), null, 2) + "\n",
+      mode: 0o644
+    },
+    ...generated.configs.map((config) => ({
+      path: join(directory, operatorFileName(config.index)),
+      text: JSON.stringify(operatorConfigToJson(config), null, 2) + "\n",
+      mode: 0o600
+    }))
+  ];
 
-  const deploymentPath = join(directory, DEPLOYMENT_FILE);
-
-  await writeFile(deploymentPath, JSON.stringify(deploymentToJson(generated.deployment), null, 2) + "\n", {
-    flag: "wx",
-    mode: 0o644
-  });
-
-  const paths = [deploymentPath];
-
-  for (const config of generated.configs) {
-    const path = join(directory, operatorFileName(config.index));
-
-    await writeFile(path, JSON.stringify(operatorConfigToJson(config), null, 2) + "\n", { flag: "wx", mode: 0o600 });
-    paths.push(path);
+  for (const file of files) {
+    if (await pathExists(file.path)) {
+      throw new Error(`${file.path} already exists; nothing was written`);
+    }
   }
 
-  return paths;
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+
+  for (const file of files) {
+    await writeFile(file.path, file.text, { flag: "wx", mode: file.mode });
+  }
+
+  return files.map((file) => file.path);
 }

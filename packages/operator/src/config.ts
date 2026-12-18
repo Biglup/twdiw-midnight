@@ -20,14 +20,14 @@
 
 import {
   type Deployment,
+  type DeploymentJson,
+  deploymentToJson,
   hexToScalar,
   parseDeployment,
   pointsEqual,
   scalarToHex,
   SECONDS_PER_DAY,
-  signingPublicKey,
-  deploymentToJson,
-  type DeploymentJson
+  signingPublicKey
 } from "@biglup/twdiw-midnight-core";
 import { ecMulGenerator } from "@midnight-ntwrk/compact-runtime";
 import { readFile } from "node:fs/promises";

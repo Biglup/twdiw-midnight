@@ -19,10 +19,10 @@
  */
 
 import { credentialTypeId, type HolderPrivateState, operatorSlots } from "@biglup/twdiw-midnight-contract";
+import { TwdiwMidnightSimulator } from "@biglup/twdiw-midnight-contract/simulator";
 import { createPresentation, type CredentialOptions, issueCredential } from "@biglup/twdiw-midnight-fixtures";
 import type { GeneratedDeployment } from "@biglup/twdiw-midnight-operator";
 
-import { TwdiwMidnightSimulator } from "../../contract/tests/twdiw-midnight.simulator.js";
 import { AUDIENCE, NOW } from "../../operator/tests/harness.js";
 import {
   type Attestation,

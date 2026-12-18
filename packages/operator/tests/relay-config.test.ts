@@ -156,7 +156,7 @@ describe("relay command line", () => {
   it("writes a key readable by its owner only and prints its client_id", async () => {
     const path = join(directory, "relay-key.json");
     const stdout: string[] = [];
-    const context = { stdout: (text: string) => stdout.push(text), stderr: () => undefined, env: {} };
+    const context = { stdout: (text: string) => stdout.push(text), stderr: () => undefined, env: {}, cwd: directory };
 
     await expect(runCli(["relay-key", "--out", path], context)).resolves.toBeUndefined();
 
@@ -168,6 +168,52 @@ describe("relay command line", () => {
     await expect(runCli(["relay-key", "--out", path], context)).rejects.toThrow();
   });
 
+  it("writes a relative key path under the working directory", async () => {
+    const context = { stdout: () => undefined, stderr: () => undefined, env: {}, cwd: directory };
+
+    await runCli(["relay-key", "--out", "relative-key.json"], context);
+    expect((await stat(join(directory, "relative-key.json"))).mode & 0o777).toBe(0o600);
+  });
+
+  it("leaves an absolute key path unchanged when the working directory is elsewhere", async () => {
+    const elsewhere = join(directory, "elsewhere");
+    const path = join(directory, "absolute-key.json");
+    const context = { stdout: () => undefined, stderr: () => undefined, env: {}, cwd: elsewhere };
+
+    await runCli(["relay-key", "--out", path], context);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    await expect(stat(elsewhere)).rejects.toThrow();
+  });
+
+  it.each(["option", "environment"])(
+    "starts a relay from a relative configuration path given by %s",
+    async (source) => {
+      const logs: LogEntry[] = [];
+      const env: Record<string, string> = { [RELAY_PORT_VARIABLE]: "0" };
+
+      await writeFile(join(directory, "relay.json"), JSON.stringify(relayJson()));
+
+      if (source === "environment") {
+        env[RELAY_CONFIG_PATH_VARIABLE] = "relay.json";
+      }
+
+      const running = await runCli(source === "option" ? ["relay", "--config", "relay.json"] : ["relay"], {
+        stdout: () => undefined,
+        stderr: () => undefined,
+        env,
+        cwd: directory,
+        log: (entry) => logs.push(entry)
+      });
+
+      if (running === undefined) {
+        throw new Error("The relay did not start");
+      }
+
+      await running.close();
+      expect(logs[0]).toMatchObject({ event: "relay-listening", clientId: CLIENT_ID });
+    }
+  );
+
   it("starts a relay from a configuration file", async () => {
     const path = join(directory, "relay.json");
     const logs: LogEntry[] = [];
@@ -178,6 +224,7 @@ describe("relay command line", () => {
       stdout: () => undefined,
       stderr: () => undefined,
       env: { [RELAY_CONFIG_PATH_VARIABLE]: path, [RELAY_PORT_VARIABLE]: "0" },
+      cwd: directory,
       log: (entry) => logs.push(entry)
     });
 
@@ -200,7 +247,7 @@ describe("relay command line", () => {
   });
 
   it("refuses to start without a configuration", async () => {
-    const context = { stdout: () => undefined, stderr: () => undefined, env: {} };
+    const context = { stdout: () => undefined, stderr: () => undefined, env: {}, cwd: directory };
 
     await expect(runCli(["relay"], context)).rejects.toThrow("--config");
     await expect(runCli(["relay-key"], context)).rejects.toThrow("--out");

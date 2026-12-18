@@ -32,6 +32,7 @@ export class DemoController {
   private attestation: Attestation | undefined;
   private session: VerificationSession | undefined;
   private waiting: AbortController | undefined;
+  private generation = 0;
 
   /**
    * Creates a controller.
@@ -45,18 +46,23 @@ export class DemoController {
   }
 
   /**
-   * Shows an attestation kept from an earlier visit as a finished verification.
+   * Shows an attestation kept from an earlier visit as a finished verification. A restore that finishes after
+   * a verification started or the controller was cancelled changes nothing, so it never replaces a newer state.
    */
   async restore(): Promise<void> {
+    const generation = this.generation;
+
     try {
       const attestation = await this.services.restoreAttestation();
 
-      if (attestation !== undefined) {
+      if (attestation !== undefined && this.generation === generation) {
         this.attestation = attestation;
         this.dispatch({ type: "verify-done", validUntil: Number(attestation.expiry) });
       }
     } catch {
-      this.attestation = undefined;
+      if (this.generation === generation) {
+        this.attestation = undefined;
+      }
     }
   }
 
@@ -79,6 +85,7 @@ export class DemoController {
    * attestation. Starting again replaces an earlier wait.
    */
   async verify(): Promise<void> {
+    this.generation += 1;
     this.waiting?.abort();
 
     const waiting = new AbortController();
@@ -170,9 +177,10 @@ export class DemoController {
   }
 
   /**
-   * Stops waiting for the wallet app.
+   * Stops waiting for the wallet app and drops a restore that has not finished yet.
    */
   cancel(): void {
+    this.generation += 1;
     this.waiting?.abort();
   }
 

@@ -34,7 +34,7 @@ export interface Demo {
 
 /**
  * Keeps the page state and a controller for it. An attestation kept from an earlier visit is restored when
- * the page opens, and waiting for the wallet app stops when the page closes.
+ * the page opens, and waiting for the wallet app, or a restore still under way, stops when the page closes.
  *
  * @param services What the page needs from the outside world.
  * @returns The state and the controller.

@@ -98,7 +98,7 @@ Every operator of a deployment, the relay and the holders must use the same depl
 | `phoneClaim` | The name of the claim that holds the phone number. |
 | `audience` | The audience every presentation must be made for. |
 | `acceptedIssuers` | The DIDs of the issuers whose credentials are accepted. At least one. |
-| `statusListKeys` | The HTTPS address of the key set that the issuer's status lists are signed with. |
+| `statusListKeys` | The HTTPS address of the key set that the issuer's status lists are signed with. Status lists must be on its origin. |
 | `lifetimeSeconds` | How long an attestation lasts. The expiry is the request time plus this, rounded down to a whole day. |
 | `operators` | The signing public key and the public PRF share of each operator, in index order. |
 
@@ -115,8 +115,9 @@ npm run operator -- start --config /absolute/path/operator-1.json
 ```
 
 The service prints one JSON line when it listens and runs until it receives SIGINT or SIGTERM. Run it under a process
-manager that restarts it. Use an absolute path for the configuration: relative paths are resolved against the
-directory npm runs the script in, which is the repository root.
+manager that restarts it. A relative path given by option or environment variable, such as the configuration, is
+resolved against the folder the command was run from. A process manager that runs the service directly resolves such
+a path against the service's working directory, so give absolute paths in a service definition.
 
 By default only the local machine can reach it. A deployment on several machines puts a reverse proxy in front, see
 [Running behind TLS](#running-behind-tls). The operator's public address is what the deployer gives to the holder app
@@ -131,7 +132,7 @@ no-store`. Bodies are at most 256 KiB and the presentation at most 64 KiB.
 |-------|--------|
 | `GET /v1/info` | The operator's `index`, `clockSkewSeconds`, `credentialTypeId` and the whole `deployment`. A holder client uses it to check that all operators agree. |
 | `POST /v1/share` | Body `{presentation, holderCommitment, timestamp}`. Verifies the presentation and answers the operator's PRF partial `{index, partial, dleqProof}` for the phone number. |
-| `POST /v1/sign` | Body `{presentation, holderCommitment, timestamp, partials}` with the partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, and answers `{index, signature, seed, expiry}`. |
+| `POST /v1/sign` | Body `{presentation, holderCommitment, timestamp, partials}` with the partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, uses its own evaluation for its own index, and answers `{index, signature, seed, expiry}`. |
 
 `holderCommitment` is 64 hexadecimal digits and `timestamp` is the request time in seconds. The nonce the presentation
 must carry is computed from the commitment, the deployment identifier and the timestamp, and the audience must be the
@@ -155,6 +156,8 @@ and is left out when the code says it all. The codes are:
 | `ISSUER_NOT_ACCEPTED` | 422 | The credential's issuer is not in `acceptedIssuers`. |
 | `CREDENTIAL_TYPE_MISMATCH` | 422 | The credential is not of the deployment's credential type. |
 | `CREDENTIAL_STATUS_MISSING` | 422 | The credential has no status list entry, so it cannot be checked for revocation. |
+| `CREDENTIAL_STATUS_COUNT` | 422 | The credential has more than 4 status list entries. |
+| `STATUS_LIST_ORIGIN` | 422 | A status list entry names a list on another origin than `statusListKeys`. |
 | `CREDENTIAL_REVOKED` | 422 | The status list says the credential is revoked. |
 | `CREDENTIAL_SUSPENDED` | 422 | The status list says the credential is suspended. |
 | `STATUS_LIST_INVALID` | 422 | The status list or its key set did not verify. `reason` is the result code. |
@@ -240,6 +243,8 @@ addresses of these proxies.
 - The operator makes outbound HTTPS requests to download the key set at `statusListKeys` and the status lists named by
   the credential. Redirects are refused, a download takes at most 5 seconds and at most 1 MiB. When one fails the
   holder sees `STATUS_UNAVAILABLE`. Nothing else leaves the machine.
+- A status list is only downloaded when its address has the same origin (scheme, host and port) as `statusListKeys`,
+  and a credential may name at most 4 of them. Otherwise the presentation is refused before anything is downloaded.
 - Keep the clock synchronized with a time service. Presentations, status lists and the request time are all checked
   against it, within `clockSkewSeconds`.
 

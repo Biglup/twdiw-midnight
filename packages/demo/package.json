@@ -20,13 +20,11 @@
   "dependencies": {
     "@biglup/twdiw-midnight-client": "0.1.0",
     "@biglup/twdiw-midnight-contract": "0.1.0",
-    "@biglup/twdiw-midnight-core": "0.1.0",
     "@midnight-ntwrk/compact-runtime": "0.22.0",
     "@midnightntwrk/dapp-connector-api": "4.1.0",
     "@midnightntwrk/midnight-js-contracts": "6.0.0",
     "@midnightntwrk/midnight-js-dapp-connector-proof-provider": "6.0.0",
     "@midnightntwrk/midnight-js-fetch-zk-config-provider": "6.0.0",
-    "@midnightntwrk/midnight-js-http-client-proof-provider": "6.0.0",
     "@midnightntwrk/midnight-js-indexer-public-data-provider": "6.0.0",
     "@midnightntwrk/midnight-js-level-private-state-provider": "6.0.0",
     "@midnightntwrk/midnight-js-protocol": "6.0.0",
@@ -40,6 +38,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@biglup/twdiw-midnight-core": "0.1.0",
     "@biglup/twdiw-midnight-fixtures": "0.1.0",
     "@biglup/twdiw-midnight-operator": "0.1.0",
     "@midnightntwrk/wallet-sdk-address-format": "4.0.1",

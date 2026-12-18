@@ -27,7 +27,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createContext, type Module, SourceTextModule } from "node:vm";
+import { createContext, type Module, runInContext, SourceTextModule } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { FIXTURE_PREFIX } from "../src/fixtures/endpoints.js";
@@ -49,6 +49,12 @@ const EXTERNALIZED_WARNING = "externalized for browser compatibility";
 
 /** Text of the address format package's parser, which reads the global `Buffer`. */
 const ADDRESS_PARSER_MARKER = "Expected prefix";
+
+/** How the browser version of `assert` asks whether standard error is a terminal when an assertion fails. */
+const STDERR_TTY_READ = "process.stderr&&process.stderr.isTTY";
+
+/** How the browser version of `assert` picks the function that emits a deprecation warning. */
+const EMIT_WARNING_READ = "process.emitWarning?process.emitWarning:console.warn";
 
 /** The network the wallet's keys are encoded for. */
 const NETWORK = "preprod";
@@ -129,14 +135,22 @@ function scriptWith(scripts: ReadonlyMap<string, string>, marker: string): strin
   return matches[0] ?? "";
 }
 
+/** A context that has the web globals the built scripts use but neither `Buffer` nor `process`. */
+interface BrowserLikePage {
+  /** Loads, links and runs a built script and returns its exports. */
+  readonly load: <T>(path: string) => Promise<T>;
+  /** Evaluates an expression in the context and returns its value. */
+  readonly evaluate: (expression: string) => unknown;
+}
+
 /**
- * Makes a loader of built scripts into a context that has the web globals they use but neither `Buffer` nor
- * `process`. Assets the scripts fetch by their absolute path are read from the output directory.
+ * Makes a context to load built scripts into. Assets the scripts fetch by their absolute path are read from the
+ * output directory.
  *
  * @param outDir The output directory.
- * @returns A function that loads, links and runs a built script and returns its exports.
+ * @returns The context.
  */
-function browserLikeLoader(outDir: string): <T>(path: string) => Promise<T> {
+function browserLikePage(outDir: string): BrowserLikePage {
   const context = createContext({
     atob,
     btoa,
@@ -177,7 +191,10 @@ function browserLikeLoader(outDir: string): <T>(path: string) => Promise<T> {
     return loaded;
   };
 
-  return async <T>(path: string) => (await load(path)).namespace as T;
+  return {
+    load: async <T>(path: string) => (await load(path)).namespace as T,
+    evaluate: (expression: string) => runInContext(expression, context) as unknown
+  };
 }
 
 describe("production build", () => {
@@ -208,7 +225,7 @@ describe("production build", () => {
     const utils = scriptWith(scripts, " as parseCoinPublicKeyToHex,");
     const installer = scriptWith(scripts, " as installBufferGlobal}");
     const key = ShieldedCoinPublicKey.codec.encode(NETWORK, ShieldedCoinPublicKey.fromHexString(COIN_PUBLIC_KEY));
-    const load = browserLikeLoader(outDir);
+    const { load } = browserLikePage(outDir);
 
     expect(scripts.get(utils)).toContain(basename(parser));
 
@@ -219,5 +236,29 @@ describe("production build", () => {
     const { parseCoinPublicKeyToHex } = await load<UtilsExports>(utils);
 
     expect(parseCoinPublicKeyToHex(key.asString(), NETWORK)).toBe(COIN_PUBLIC_KEY);
+  });
+
+  it("installs the process the assert polyfill reads when an assertion fails", { timeout: 60_000 }, async () => {
+    const outDir = builtPage();
+    const scripts = new Map(
+      filesOf(outDir)
+        .filter((path) => path.endsWith(".js"))
+        .map((path) => [path, readFileSync(path, "utf8")])
+    );
+    const installer = scriptWith(scripts, " as installBufferGlobal}");
+    const page = browserLikePage(outDir);
+
+    for (const read of [STDERR_TTY_READ, EMIT_WARNING_READ]) {
+      scriptWith(scripts, read);
+      expect(() => page.evaluate(read), read).toThrow("process is not defined");
+    }
+
+    const { installBufferGlobal } = await page.load<BufferGlobalExports>(installer);
+
+    installBufferGlobal();
+
+    expect(page.evaluate(STDERR_TTY_READ)).toBe(false);
+    expect(page.evaluate(EMIT_WARNING_READ)).toBe(page.evaluate("console.warn"));
+    expect(page.evaluate("typeof process.env")).toBe("object");
   });
 });

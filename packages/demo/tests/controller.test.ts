@@ -25,7 +25,7 @@ import { DemoController } from "../src/controller.js";
 import { DemoError, NULLIFIER_USED_MESSAGE } from "../src/errors.js";
 import { type FlowAction, type FlowState, INITIAL_STATE, reduceFlow } from "../src/flow.js";
 import type { DemoServices } from "../src/services.js";
-import { EXPIRY, fakeAttestation, fakeServices, fakeSession } from "./fakes.js";
+import { deferredAttestation, EXPIRY, fakeAttestation, fakeServices, fakeSession } from "./fakes.js";
 
 /** A controller with the state its actions lead to. */
 interface Harness {
@@ -214,6 +214,62 @@ describe("DemoController.restore", () => {
 
     expect(none.actions).toEqual([]);
     expect(down.actions).toEqual([]);
+  });
+
+  it("changes nothing when it finishes after a verification started", async () => {
+    const kept = deferredAttestation();
+    const session = fakeSession();
+    const { controller, actions, state } = harness(
+      fakeServices({ restoreAttestation: () => kept.promise, beginVerification: () => Promise.resolve(session) })
+    );
+    const restoring = controller.restore();
+    const running = controller.verify();
+
+    await settle();
+    kept.resolve(fakeAttestation());
+    await restoring;
+
+    expect(state().verify).toEqual({ status: "waiting", link: session.link, expiresAt: session.expiresAt });
+    expect(actions.map((action) => action.type)).toEqual(["verify-starting", "verify-waiting"]);
+
+    session.answer("presentation");
+    await running;
+
+    expect(state().verify).toEqual({ status: "verified", validUntil: EXPIRY });
+  });
+
+  it("keeps the new attestation when it fails after a verification finished", async () => {
+    const kept = deferredAttestation();
+    const session = { ...fakeSession(), waitForPresentation: () => Promise.resolve("presentation") };
+    const { controller, state } = harness(
+      fakeServices({
+        connectWallet: () => Promise.resolve({ name: "Lace", join: () => Promise.resolve({ transactionId: "tx-2" }) }),
+        restoreAttestation: () => kept.promise,
+        beginVerification: () => Promise.resolve(session)
+      })
+    );
+    const restoring = controller.restore();
+
+    await controller.connect();
+    await controller.verify();
+    kept.reject(new Error("down"));
+    await restoring;
+    await controller.join();
+
+    expect(state().join).toEqual({ status: "joined", transactionId: "tx-2" });
+  });
+
+  it("changes nothing when it finishes after the controller was cancelled", async () => {
+    const kept = deferredAttestation();
+    const { controller, actions } = harness(fakeServices({ restoreAttestation: () => kept.promise }));
+    const restoring = controller.restore();
+
+    controller.cancel();
+    kept.resolve(fakeAttestation());
+    await restoring;
+    await controller.join();
+
+    expect(actions).toEqual([]);
   });
 });
 

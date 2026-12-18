@@ -102,3 +102,29 @@ export function fakeServices(overrides: Partial<DemoServices> = {}): DemoService
     ...overrides
   };
 }
+
+/** A kept attestation that a test hands over or fails to read when it chooses. */
+export interface DeferredAttestation {
+  /** What the store returns. */
+  readonly promise: Promise<Attestation | undefined>;
+  /** Hands over the attestation. */
+  readonly resolve: (attestation: Attestation | undefined) => void;
+  /** Fails to read it. */
+  readonly reject: (error: Error) => void;
+}
+
+/**
+ * Makes a kept attestation that is read only when a test says so.
+ *
+ * @returns The attestation and the functions that finish reading it.
+ */
+export function deferredAttestation(): DeferredAttestation {
+  let resolve: (attestation: Attestation | undefined) => void = () => undefined;
+  let reject: (error: Error) => void = () => undefined;
+  const promise = new Promise<Attestation | undefined>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+
+  return { promise, resolve, reject };
+}

@@ -31,6 +31,7 @@ import { fixturesEnabled, fixtureServer } from "./dev/fixture-plugin.js";
  * `NODE_DEBUG` lookup of the `util` they pull in is fixed at build time. Node's `Buffer` comes from the `buffer`
  * package, which the page installs as the global `Buffer` before it loads Midnight.js, because Midnight.js and
  * the address format and SCALE codec packages it uses read a bare global `Buffer` that a browser does not have.
+ * The same step installs a minimal global `process`, which the browser `assert` reads when an assertion fails.
  */
 export default defineConfig(({ command, isPreview }) => {
   const fixtures = command === "serve" && !isPreview && fixturesEnabled(process.env);

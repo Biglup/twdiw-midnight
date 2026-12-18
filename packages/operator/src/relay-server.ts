@@ -20,6 +20,7 @@
 
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { isIPv6 } from "node:net";
 
 import { OperatorError } from "./errors.js";
 import {
@@ -52,6 +53,27 @@ export const SESSIONS_PATH = "/v1/sessions";
 /** The form of identifiers taken from a path: base64url text of a sensible length. */
 const PATH_PARAMETER = /^[A-Za-z0-9_-]{1,128}$/;
 
+/** An IPv4 address in dotted form. */
+const DOTTED_IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/** An IPv6 address in brackets, with or without a port, as a forwarded entry may carry it. */
+const BRACKETED_IPV6 = /^\[([^\]]+)\](?::\d+)?$/;
+
+/** An IPv4 address followed by a port, as a forwarded entry may carry it. */
+const IPV4_WITH_PORT = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/;
+
+/** The value of the sixth group of an IPv4 address written as an IPv6 address. */
+const IPV4_MAPPED_GROUP = 0xffff;
+
+/** The number of 16-bit groups of an IPv6 address. */
+const IPV6_GROUPS = 8;
+
+/** The number of 16-bit groups of an IPv6 address that make the /64 prefix a client is counted by. */
+const IPV6_PREFIX_GROUPS = 4;
+
+/** The client address used when the connection no longer has one. */
+const UNKNOWN_CLIENT = "unknown";
+
 /** What a route answers with: JSON, or a request object for the wallet. */
 type RelayAnswer = { readonly json: unknown } | { readonly requestObject: string };
 
@@ -76,7 +98,12 @@ const ROUTES: readonly RelayRoute[] = [
     path: SESSIONS_PATH,
     hasParameter: false,
     method: "POST",
-    handle: async (relay, request) => ({ json: relay.open(parseSessionRequest(await readJsonBody(request))) })
+    handle: async (relay, request) => ({
+      json: relay.open(
+        parseSessionRequest(await readJsonBody(request)),
+        clientAddress(request, relay.config.trustProxy)
+      )
+    })
   },
   {
     name: SESSIONS_PATH + "/:id",
@@ -104,6 +131,92 @@ const ROUTES: readonly RelayRoute[] = [
     }
   }
 ];
+
+/**
+ * Reads the eight 16-bit groups of an IPv6 address, expanding :: and an IPv4 address written at its end.
+ *
+ * @param address A valid IPv6 address in lower case, without a zone.
+ * @returns The groups.
+ */
+function ipv6Groups(address: string): number[] {
+  const [head = "", tail] = address.split("::");
+  const split = (text: string): number[] =>
+    text.length === 0
+      ? []
+      : text.split(":").flatMap((part) => {
+          if (!DOTTED_IPV4.test(part)) {
+            return [Number.parseInt(part, 16)];
+          }
+
+          const [a = 0, b = 0, c = 0, d = 0] = part.split(".").map(Number);
+
+          return [a * 256 + b, c * 256 + d];
+        });
+  const left = split(head);
+  const right = tail === undefined ? [] : split(tail);
+
+  return [...left, ...Array<number>(IPV6_GROUPS - left.length - right.length).fill(0), ...right];
+}
+
+/**
+ * Turns a client address into the key its sessions are counted by. An IPv4 address stays as it is, an IPv4
+ * address written as an IPv6 address is reduced to the IPv4 address, and any other IPv6 address is reduced to its
+ * /64 prefix, since one subscriber usually holds a whole /64. Text that is not an address is only trimmed and put in
+ * lower case.
+ *
+ * @param address The address.
+ * @returns The key of the client.
+ */
+export function normalizeAddress(address: string): string {
+  const text = address.trim().toLowerCase().replace(/%.*$/, "");
+
+  if (!isIPv6(text)) {
+    return text;
+  }
+
+  const groups = ipv6Groups(text);
+  const [, , , , , marker, high = 0, low = 0] = groups;
+
+  if (groups.slice(0, 5).every((group) => group === 0) && marker === IPV4_MAPPED_GROUP) {
+    return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+  }
+
+  return (
+    groups
+      .slice(0, IPV6_PREFIX_GROUPS)
+      .map((group) => group.toString(16))
+      .join(":") + "::/64"
+  );
+}
+
+/**
+ * Takes the address out of a forwarded entry, dropping the brackets around an IPv6 address and the port a proxy
+ * may add, so that a client is counted the same from every source port.
+ *
+ * @param entry The entry of the X-Forwarded-For header, trimmed.
+ * @returns The address.
+ */
+function forwardedAddress(entry: string): string {
+  return BRACKETED_IPV6.exec(entry)?.[1] ?? IPV4_WITH_PORT.exec(entry)?.[1] ?? entry;
+}
+
+/**
+ * Finds the address of the client that sent a request. It is the address of the connection, or, when the relay
+ * trusts a reverse proxy, the last entry of the X-Forwarded-For header: the address the proxy saw, without brackets
+ * or port. Earlier entries are written by the client and never read. Without the header, the address of the
+ * connection is used.
+ *
+ * @param request The request.
+ * @param trustProxy Whether the relay runs behind a reverse proxy that sets X-Forwarded-For.
+ * @returns The key the client's sessions are counted by, see {@link normalizeAddress}.
+ */
+export function clientAddress(request: IncomingMessage, trustProxy: boolean): string {
+  const forwarded = trustProxy ? request.headers["x-forwarded-for"] : undefined;
+  const last = (Array.isArray(forwarded) ? forwarded.join(",") : (forwarded ?? "")).split(",").at(-1)?.trim() ?? "";
+  const address = last.length > 0 ? forwardedAddress(last) : (request.socket.remoteAddress ?? UNKNOWN_CLIENT);
+
+  return normalizeAddress(address);
+}
 
 /**
  * Finds the route of a path and its parameter.

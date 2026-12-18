@@ -54,7 +54,10 @@ export interface PresentationSession {
   readonly requestUri: string;
   /** The request time the nonce was computed with. Send the same time to the operators. */
   readonly timestamp: number;
-  /** Time, in seconds since the Unix epoch, at which the relay forgets the session. */
+  /**
+   * Time, in seconds since the Unix epoch, at which the relay forgets the session unless the wallet opens the link
+   * before. Once the wallet fetched the request object, the session lives for the relay's full session lifetime.
+   */
   readonly expiresAt: number;
   /**
    * Polls the relay until the wallet posted its presentation, and returns it. The relay hands it over once.

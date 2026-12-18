@@ -71,7 +71,7 @@ The request asks for one credential of the deployment's credential type and for 
 - `presentation_definition` has one input descriptor that requires the credential type in `$.type`, the
   phone number claim in `$.credentialSubject`, and `limit_disclosure` set to `required`.
 - `client_metadata` declares ES256 for `jwt_vc` and `jwt_vp`.
-- `exp` is the end of the session.
+- `exp` is the end of the session lifetime.
 
 The request object is a JWT signed with ES256 by the relay's key, of type `oauth-authz-req+jwt`, and its `kid` is
 the `client_id` followed by `#` and the `client_id` without its `did:key:` prefix. The link the wallet opens is
@@ -84,14 +84,15 @@ wallet app. Other versions of the wallet may need adjustments.
 The relay differs on purpose from the reference receiver described in `examples/SPEC.md` of twdiw-verify: an
 invalid presentation does not use up the state, so the wallet can still answer the session; refusals use the
 operator's `{requestId, error, reason}` body; when it holds as many sessions as it can, the relay refuses new
-sessions rather than evicting the oldest; and it does not answer 411 when `Content-Length` is missing.
+sessions rather than evicting the oldest; it signs the request object each time the wallet fetches it rather than
+storing it; and it does not answer 411 when `Content-Length` is missing.
 
 ## HTTP interface
 
 | Route | Caller | Answer |
 |-------|--------|--------|
-| `POST /v1/sessions` | Holder app | JSON body `{holderCommitment, encryptionKey, timestamp}`: the commitment and the holder's X25519 public key, each as 64 hexadecimal digits, and the time in seconds. Answers `{sessionId, link, requestUri, expiresAt}`. |
-| `GET /v1/sessions/<sessionId>` | Holder app | `{status: "pending", expiresAt}` until the wallet answered, then `{status: "received", presentation}` once. |
+| `POST /v1/sessions` | Holder app | JSON body `{holderCommitment, encryptionKey, timestamp}`: the commitment and the holder's X25519 public key, each as 64 hexadecimal digits, and the time in seconds. Answers `{sessionId, link, requestUri, expiresAt}`, where `expiresAt` is the end of the idle time. |
+| `GET /v1/sessions/<sessionId>` | Holder app | `{status: "pending", expiresAt}` until the wallet answered, then `{status: "received", presentation}` once. `expiresAt` is the end of the idle time until the wallet fetched the request object, then the end of the session lifetime. |
 | `GET /v1/requests/<state>` | Wallet | The request object, as `application/oauth-authz-req+jwt`. |
 | `POST /v1/responses` | Wallet | Form with `state`, `vp_token` and `presentation_submission`. Answers `{"code":0,"message":"success"}`. |
 
@@ -104,7 +105,8 @@ the relay are:
 | `SESSION_NOT_FOUND` | 404 | The session or state is unknown, expired, or its presentation was already collected. |
 | `SESSION_ANSWERED` | 409 | The wallet already answered this state. |
 | `INVALID_PRESENTATION` | 422 | The posted presentation does not verify for the session's nonce and the relay's `client_id`, or carries a credential from an issuer the deployment does not accept (reason `issuer`). The session stays open. |
-| `SESSION_LIMIT` | 503 | The relay holds as many sessions as it can. |
+| `CLIENT_SESSION_LIMIT` | 429 | The client address already holds as many open sessions as `maxSessionsPerClient` allows. |
+| `SESSION_LIMIT` | 503 | The relay holds as many sessions as it can, 16384. |
 
 The session identifier works as a password for the presentation: whoever holds it can collect the presentation.
 It is only given to the holder app, never put in the link, and differs from the `state` the wallet sees.
@@ -112,8 +114,11 @@ It is only given to the holder app, never put in the link, and differs from the 
 ## Sessions and privacy
 
 - Sessions are kept in memory only, never written to disk, and gone when the relay stops.
-- A session lives for its lifetime from the moment it is opened, five minutes by default. After that it is
-  forgotten, whether the wallet answered or not.
+- A session the wallet has not opened yet lives for the idle time from the moment it is opened, one minute by
+  default. Once the wallet fetched its request object, it lives for its lifetime from the moment it was opened,
+  five minutes by default. After that it is forgotten, whether the wallet answered or not.
+- A session holds its identifiers, nonce, client address and expiry only. The request object is signed again each
+  time the wallet fetches it.
 - A presentation is returned once and deleted with its session at that moment.
 - The relay checks that a posted presentation is signed by the holder, made for the session's nonce and
   audience, and carries credentials from accepted issuers only. Only such a presentation can fill a session. It
@@ -155,9 +160,34 @@ default, so it is put behind a reverse proxy that terminates TLS for that origin
 page served from another origin, the proxy also adds the cross-origin headers the browser needs for the two
 `/v1/sessions` routes.
 
-Anyone can open sessions until the relay holds as many as it can, after which it refuses new ones until some
-expire. Rate limiting `POST /v1/sessions` and `POST /v1/responses` per client address at the reverse proxy is
-recommended, so that one client cannot use up the capacity or flood the relay with posts.
+### Session limits
+
+Anyone can open sessions, so the relay limits them in three ways:
+
+- One client address holds at most `maxSessionsPerClient` open sessions, eight by default. Further sessions from
+  that address are refused with `CLIENT_SESSION_LIMIT` until one of its sessions is collected or expires. Other
+  addresses are not affected. An IPv4 address counts on its own, and an IPv4 address written as an IPv6 address,
+  such as `::ffff:192.0.2.1`, counts as the IPv4 address. Any other IPv6 address counts by its /64 prefix, the
+  first four groups, since one subscriber usually holds a whole /64: `2001:db8:1:2::1` and `2001:db8:1:2::2` share
+  one count, `2001:db8:1:3::1` has its own.
+- A session whose request object the wallet never fetched expires after `sessionIdleSeconds`, one minute by
+  default. This frees the places of sessions honest holders abandon, such as a QR code nobody scanned. It does not
+  stop someone who opens sessions on purpose: the opener receives the `requestUri` and can fetch the request object
+  itself, which gives the session its full lifetime.
+- The relay holds at most 16384 sessions in all, and refuses new ones with `SESSION_LIMIT` until some end.
+
+The client address is the address of the connection. Behind a reverse proxy every connection comes from the proxy,
+so all holders would share one count. Set `trustProxy` to `true` to take the client address from the last entry of
+the `X-Forwarded-For` header instead, the address the proxy saw. Enable it only when the relay is reachable through
+a proxy that sets that header and nothing else can reach the relay: otherwise any client can name its own address
+and escape the limit. Earlier entries of the header are written by the client and never read. A port or brackets
+the proxy writes around the address, as in `192.0.2.1:51234` or `[2001:db8::1]:443`, are dropped, so a client
+counts the same from every source port.
+
+Rate limiting `POST /v1/sessions`, `GET /v1/requests/<state>` and `POST /v1/responses` per client address at the
+reverse proxy is therefore still recommended, so that one client, or many addresses acting together, cannot keep the
+relay full or flood it with posts. Many holders behind one shared address, such as a carrier network, share one
+count, so a deployment that expects that raises `maxSessionsPerClient`.
 
 One case cannot be closed by the relay. Someone who sees the QR code of a session and holds their own valid card
 can answer the session before the holder does. The holder's app may then collect that presentation. The operators
@@ -174,6 +204,9 @@ opened themselves, and check the wallet, which shows who asks.
   "clientName": "Example ticketing",
   "termsUri": "https://relay.example/terms",
   "sessionLifetimeSeconds": 300,
+  "sessionIdleSeconds": 60,
+  "maxSessionsPerClient": 8,
+  "trustProxy": false,
   "clockSkewSeconds": 300,
   "host": "127.0.0.1",
   "port": 8090,
@@ -188,6 +221,9 @@ opened themselves, and check the wallet, which shows who asks.
 | `clientName` | `twdiw-midnight` | The verifier name the wallet shows to the holder. |
 | `termsUri` | Empty | The address of the terms the wallet may link to. |
 | `sessionLifetimeSeconds` | 300 | How long a session lives, from 1 to 3600 seconds. |
+| `sessionIdleSeconds` | 60 | How long a session lives while the wallet has not fetched its request object, from 1 second to the session lifetime. Defaults to the session lifetime when that is shorter than 60. |
+| `maxSessionsPerClient` | 8 | How many open sessions one client address may hold, from 1 to 1024. |
+| `trustProxy` | `false` | Whether the client address is the last entry of `X-Forwarded-For`. Only behind a reverse proxy that sets that header. |
 | `clockSkewSeconds` | 300 | How far the request time and the presentation times may be from the relay's clock. |
 | `host`, `port` | `127.0.0.1`, 8090 | The address the relay listens on. |
 | `signingKey` | Required | The relay key as a JSON Web Key. |
@@ -218,6 +254,7 @@ outside what this software does. A deployer completes that registration before r
 The client package opens a session and waits for the presentation:
 
 ```ts
+const expectedDeployment = "<the deployment digest the deployer published>";
 const holder = createHolder();
 const session = await startPresentation("https://relay.example", { holder, signal });
 
@@ -226,11 +263,15 @@ showQrCode(session.link);
 const presentation = await session.waitForPresentation();
 const attestation = await requestAttestation({
   operators,
+  expectedDeployment,
   holder,
   presentation,
   timestamp: session.timestamp
 });
 ```
+
+`expectedDeployment` is the deployment digest as 64 hexadecimal digits, which the deployer publishes and the app
+pins, as [integrating.md](integrating.md#pinning-the-deployment) explains.
 
 `startPresentation` takes the holder, and optionally the request time, the HTTP client, an abort signal, the time
 between two polls (one second by default) and how long to wait for the wallet (five minutes by default). The

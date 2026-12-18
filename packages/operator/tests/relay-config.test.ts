@@ -28,7 +28,9 @@ import {
   clientIdOf,
   DEFAULT_CLIENT_NAME,
   DEFAULT_HOST,
+  DEFAULT_MAX_SESSIONS_PER_CLIENT,
   DEFAULT_RELAY_PORT,
+  DEFAULT_SESSION_IDLE_SECONDS,
   DEFAULT_SESSION_LIFETIME_SECONDS,
   generateRelayKey,
   type LogEntry,
@@ -82,6 +84,9 @@ describe("parseRelayConfig", () => {
       clientName: DEFAULT_CLIENT_NAME,
       termsUri: "",
       sessionLifetimeSeconds: DEFAULT_SESSION_LIFETIME_SECONDS,
+      sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+      maxSessionsPerClient: DEFAULT_MAX_SESSIONS_PER_CLIENT,
+      trustProxy: false,
       host: DEFAULT_HOST,
       port: DEFAULT_RELAY_PORT
     });
@@ -138,6 +143,31 @@ describe("parseRelayConfig", () => {
   it("refuses a session lifetime out of range", () => {
     for (const sessionLifetimeSeconds of [0, 3601, 1.5, "300"]) {
       expect(message(() => parseRelayConfig(relayJson({ sessionLifetimeSeconds })))).toContain("Session lifetime");
+    }
+  });
+
+  it("reads the session limits and the proxy setting", () => {
+    const config = parseRelayConfig(
+      relayJson({ sessionLifetimeSeconds: 600, sessionIdleSeconds: 90, maxSessionsPerClient: 2, trustProxy: true })
+    );
+
+    expect(config).toMatchObject({ sessionIdleSeconds: 90, maxSessionsPerClient: 2, trustProxy: true });
+    expect(parseRelayConfig(relayJson({ sessionLifetimeSeconds: 20 })).sessionIdleSeconds).toBe(20);
+  });
+
+  it("refuses an idle time longer than the session lifetime or out of range", () => {
+    for (const sessionIdleSeconds of [0, 301, 1.5, "60"]) {
+      expect(message(() => parseRelayConfig(relayJson({ sessionIdleSeconds })))).toContain("Session idle");
+    }
+  });
+
+  it("refuses a per-client limit out of range and a proxy setting that is not a boolean", () => {
+    for (const maxSessionsPerClient of [0, 1025, 2.5, "8"]) {
+      expect(message(() => parseRelayConfig(relayJson({ maxSessionsPerClient })))).toContain("Max sessions");
+    }
+
+    for (const trustProxy of ["true", 1, "yes"]) {
+      expect(message(() => parseRelayConfig(relayJson({ trustProxy })))).toContain("Trust proxy");
     }
   });
 });

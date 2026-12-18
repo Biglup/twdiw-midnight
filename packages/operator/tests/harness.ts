@@ -417,6 +417,9 @@ export const RELAY_PUBLIC_URL = "https://relay.example";
 /** The session lifetime of the test relay, in seconds. */
 export const RELAY_LIFETIME_SECONDS = 120;
 
+/** How long, in seconds, a session of the test relay lives before the wallet fetches its request object. */
+export const RELAY_IDLE_SECONDS = 30;
+
 /** A relay running in this process with a clock the test moves. */
 export interface TestRelay {
   /** The signing key of the relay, generated for the test. */
@@ -440,9 +443,14 @@ export interface TestRelay {
  *
  * @param count The number of operators n.
  * @param threshold The threshold t.
+ * @param change Members of the relay configuration to add or replace.
  * @returns The relay.
  */
-export async function startTestRelay(count = 1, threshold = 1): Promise<TestRelay> {
+export async function startTestRelay(
+  count = 1,
+  threshold = 1,
+  change: Record<string, unknown> = {}
+): Promise<TestRelay> {
   const key = generateRelayKey();
   const clientId = clientIdOf(parseRelaySigningKey(key));
   const deployment = testDeployment(count, threshold, clientId);
@@ -452,7 +460,9 @@ export async function startTestRelay(count = 1, threshold = 1): Promise<TestRela
     signingKey: key,
     publicUrl: RELAY_PUBLIC_URL,
     sessionLifetimeSeconds: RELAY_LIFETIME_SECONDS,
-    deployment: deploymentToJson(deployment.deployment)
+    sessionIdleSeconds: RELAY_IDLE_SECONDS,
+    deployment: deploymentToJson(deployment.deployment),
+    ...change
   });
   const relay = await Relay.create(config, { now: () => clock.now });
   const server = await startRelayServer(relay, { port: 0, log: (entry) => logs.push(entry) });

@@ -210,6 +210,7 @@ and is left out when the code says it all. The codes are:
 | `PARTIAL_INVALID` | 422 | A partial does not decode or its proof does not verify against the operator's public share. |
 | `PARTIALS_BELOW_THRESHOLD` | 422 | Fewer than t distinct partials were sent. |
 | `OWN_PARTIAL_MISSING` | 422 | The receiving operator's own partial is not among them. |
+| `CLIENT_SESSION_LIMIT` | 429 | Relay only: the client address holds as many open sessions as the relay allows one address. |
 | `STATUS_UNAVAILABLE` | 503 | A status list or key set could not be downloaded. The holder can try again later. |
 | `SESSION_LIMIT` | 503 | Relay only: the relay holds as many sessions as it can. |
 | `INTERNAL_ERROR` | 500 | An unexpected failure. Nothing about the request is reported. When the failure is a WebAssembly trap, the service exits after answering, see [Running](#running). |

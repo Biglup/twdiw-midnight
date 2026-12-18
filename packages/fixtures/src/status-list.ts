@@ -59,11 +59,16 @@ export interface StatusListOptions {
  *
  * @param options The revoked indexes and the list address.
  * @returns The status list JWT.
+ * @throws RangeError If a revoked index is negative, not an integer or beyond the last bit of the list.
  */
 export function createStatusList(options: StatusListOptions = {}): string {
   const bits = Buffer.alloc(STATUS_LIST_BYTES);
 
   for (const index of options.revokedIndexes ?? []) {
+    if (!Number.isInteger(index) || index < 0 || index >= STATUS_LIST_BYTES * 8) {
+      throw new RangeError(`Status list index ${String(index)} is outside 0 to ${String(STATUS_LIST_BYTES * 8 - 1)}.`);
+    }
+
     bits[Math.floor(index / 8)] = (bits[Math.floor(index / 8)] ?? 0) | (0x80 >> (index % 8));
   }
 

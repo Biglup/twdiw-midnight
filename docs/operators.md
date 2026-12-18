@@ -115,8 +115,9 @@ npm run operator -- start --config /absolute/path/operator-1.json
 ```
 
 The service prints one JSON line when it listens and runs until it receives SIGINT or SIGTERM. Run it under a process
-manager that restarts it. Use an absolute path for the configuration: relative paths are resolved against the
-directory npm runs the script in, which is the repository root.
+manager that restarts it. A relative path given by option or environment variable, such as the configuration, is
+resolved against the folder the command was run from. A process manager that runs the service directly resolves such
+a path against the service's working directory, so give absolute paths in a service definition.
 
 By default only the local machine can reach it. A deployment on several machines puts a reverse proxy in front, see
 [Running behind TLS](#running-behind-tls). The operator's public address is what the deployer gives to the holder app

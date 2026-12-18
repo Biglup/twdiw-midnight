@@ -115,9 +115,9 @@ number is n), t, the credential type and the deployment identifier, and stores t
 npm run deploy -- --deployment /absolute/path/deployment/deployment.json
 ```
 
-Use an absolute path. A relative path is resolved against the nearest directory with a `package.json` above where npm
-runs the script, which is not where you typed the command. The command builds the contract package, deploys, and prints
-the contract address on its last line. Other lines come from the wallet while it syncs.
+A relative path is resolved against the folder you ran the command from. Use an absolute path in scripts that may run
+from another folder. The command builds the contract package, deploys, and prints the contract address on its last
+line. Other lines come from the wallet while it syncs.
 
 The services default to the local network (see [local-network.md](local-network.md)) and are chosen with:
 

@@ -118,6 +118,12 @@ manager that restarts it. A relative path given by option or environment variabl
 resolved against the folder the command was run from. A process manager that runs the service directly resolves such
 a path against the service's working directory, so give absolute paths in a service definition.
 
+The service exits with code 1 when a request ends with a WebAssembly trap (a `WebAssembly.RuntimeError`). A trap leaves
+the WebAssembly runtime the service computes with corrupted, so every later request would fail. The request that
+trapped is answered with `INTERNAL_ERROR`, the log gets a `fatal` line, the service stops accepting connections and
+exits. It must therefore run under a supervisor that restarts it, such as systemd with `Restart=always` or a container
+restart policy of `always` or `on-failure`. The same holds for the relay.
+
 By default only the local machine can reach it. A deployment on several machines puts a reverse proxy in front, see
 [Running behind TLS](#running-behind-tls). The operator's public address is what the deployer gives to the holder app
 as one of the operator addresses.
@@ -169,7 +175,7 @@ and is left out when the code says it all. The codes are:
 | `OWN_PARTIAL_MISSING` | 422 | The receiving operator's own partial is not among them. |
 | `STATUS_UNAVAILABLE` | 503 | A status list or key set could not be downloaded. The holder can try again later. |
 | `SESSION_LIMIT` | 503 | Relay only: the relay holds as many sessions as it can. |
-| `INTERNAL_ERROR` | 500 | An unexpected failure. Nothing about the request is reported. |
+| `INTERNAL_ERROR` | 500 | An unexpected failure. Nothing about the request is reported. When the failure is a WebAssembly trap, the service exits after answering, see [Running](#running). |
 
 The relay routes and their codes are in [presentation-relay.md](presentation-relay.md).
 
@@ -205,6 +211,7 @@ The service log is one JSON line per event on standard output. A line holds a ti
 - `listening`: the operator `index` and its `url`;
 - `request`: a random `requestId` (also sent back in `x-request-id`), the `route` such as `/v1/share` or `unknown`, the
   HTTP `status` and the result `code`, which is `OK` or one of the error codes above.
+- `fatal`: the `code` `WASM_TRAP`, written once before the service exits on a WebAssembly trap.
 
 It never holds a body, a header, a presentation, a phone number, a commitment, a seed or the caller's address. The
 relay's log is the same with the route pattern, never a session identifier or a state.

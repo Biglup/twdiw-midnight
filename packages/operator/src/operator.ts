@@ -40,7 +40,7 @@ import {
 import { init } from "@biglup/twdiw-verify";
 
 import type { OperatorConfig } from "./config.js";
-import { OperatorError } from "./errors.js";
+import { isWasmTrap, OperatorError } from "./errors.js";
 import type { EncodedPartial, ShareResponse, SignRequest, SignResponse } from "./requests.js";
 import { fetchStatusText, type StatusFetcher } from "./status.js";
 import { type PresentationRequest, verifyPhoneNumberCard } from "./verification.js";
@@ -215,6 +215,7 @@ export class Operator {
    * @param phoneNumber The verified phone number.
    * @returns The partial.
    * @throws {OperatorError} PARTIAL_INVALID if the partial does not decode or its proof is invalid.
+   * @throws {Error} A WebAssembly trap, unchanged, so the service treats it as fatal.
    */
   private checkPartial(encoded: EncodedPartial, phoneNumber: string): PartialEvaluation {
     const entry = this.config.deployment.operators[encoded.index - 1];
@@ -229,7 +230,11 @@ export class Operator {
           response: hexToScalar("Response", encoded.dleqProof.response)
         }
       };
-    } catch {
+    } catch (error) {
+      if (isWasmTrap(error)) {
+        throw error;
+      }
+
       throw new OperatorError("PARTIAL_INVALID", String(encoded.index));
     }
 

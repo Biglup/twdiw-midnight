@@ -190,6 +190,11 @@ npm run operator -- relay --config /absolute/path/relay.json
 
 or with the file named by `TWDIW_RELAY_CONFIG`.
 
+Like an operator, the relay exits with code 1 after answering a request that ended with a WebAssembly trap, since
+the runtime is unusable afterwards. Run it under a supervisor that restarts it, such as systemd with
+`Restart=always` or a container restart policy. Its sessions are kept in memory, so the open ones are lost and their
+holders start again.
+
 ### Registration in the trust list
 
 The wallet shows the holder who asks for the credential. Registering the relay's `client_id` as a verifier in the

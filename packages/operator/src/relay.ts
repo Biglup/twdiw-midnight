@@ -22,7 +22,7 @@ import { presentationNonce } from "@biglup/twdiw-midnight-core";
 import { type Credential, init, verifyPresentation } from "@biglup/twdiw-verify";
 import { randomBytes, sign } from "node:crypto";
 
-import { OperatorError } from "./errors.js";
+import { isWasmTrap, OperatorError } from "./errors.js";
 import type { RelayConfig } from "./relay-config.js";
 import type { SessionRequest } from "./requests.js";
 import { isAcceptedIssuer, MAX_PRESENTATION_BYTES } from "./verification.js";
@@ -283,6 +283,7 @@ export class Relay {
    *
    * @param response The state and the presentation.
    * @throws {OperatorError} SESSION_NOT_FOUND, SESSION_ANSWERED or INVALID_PRESENTATION.
+   * @throws {Error} A WebAssembly trap, unchanged, so the service treats it as fatal.
    */
   receive(response: WalletResponse): void {
     const session = this.answerable(response.state);
@@ -299,7 +300,11 @@ export class Relay {
       });
 
       credentials = result.valid ? result.presentation()?.credentials : undefined;
-    } catch {
+    } catch (error) {
+      if (isWasmTrap(error)) {
+        throw error;
+      }
+
       credentials = undefined;
     }
 

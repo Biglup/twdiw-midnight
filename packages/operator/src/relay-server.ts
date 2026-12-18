@@ -32,6 +32,9 @@ import {
 } from "./relay.js";
 import { parseSessionRequest } from "./requests.js";
 import {
+  type FailureReporter,
+  type FatalHandler,
+  fatalReporter,
   listen,
   type Logger,
   logToStdout,
@@ -39,6 +42,7 @@ import {
   readJsonBody,
   type RunningServer,
   sendJson,
+  type ServerOptions,
   SUCCESS_CODE
 } from "./server.js";
 
@@ -143,12 +147,14 @@ function sendRequestObject(response: ServerResponse, requestId: string, requestO
  *
  * @param relay The relay.
  * @param log The logger.
+ * @param report Receives the error a request ended with, after it is answered and logged.
  * @param request The request.
  * @param response The response.
  */
 async function handleRequest(
   relay: Relay,
   log: Logger,
+  report: FailureReporter,
   request: IncomingMessage,
   response: ServerResponse
 ): Promise<void> {
@@ -156,6 +162,7 @@ async function handleRequest(
   const found = findRoute(new URL(request.url ?? "/", "http://localhost").pathname);
   let status = 200;
   let code = SUCCESS_CODE;
+  let failure: unknown;
 
   try {
     if (found === undefined) {
@@ -178,6 +185,8 @@ async function handleRequest(
     const allow: Record<string, string> =
       refusal.code === "METHOD_NOT_ALLOWED" && found !== undefined ? { allow: found.route.method } : {};
 
+    failure = error;
+
     status = refusal.status;
     code = refusal.code;
     sendJson(
@@ -190,21 +199,26 @@ async function handleRequest(
   }
 
   log({ event: "request", requestId, route: found?.route.name ?? "unknown", status, code });
+  report(failure);
 }
 
 /**
  * Creates the HTTP service of a presentation relay. Its routes are POST /v1/sessions and
  * GET /v1/sessions/:id for the holder client, and GET /v1/requests/:state and POST /v1/responses for the
  * wallet. Nothing a request carries is logged: each request is logged with an identifier, its route
- * pattern, its status and its result code only.
+ * pattern, its status and its result code only. A request that ends with a WebAssembly trap is answered with
+ * INTERNAL_ERROR like any unexpected failure, then the trap is logged and the fatal handler is called once.
  *
  * @param relay The relay.
  * @param log Receives the log lines. Defaults to {@link logToStdout}.
+ * @param onFatal Called once on the first WebAssembly trap. When it is not given, the trap is only logged.
  * @returns The server, not yet listening.
  */
-export function createRelayServer(relay: Relay, log: Logger = logToStdout): Server {
+export function createRelayServer(relay: Relay, log: Logger = logToStdout, onFatal?: FatalHandler): Server {
+  const report = fatalReporter(log, onFatal);
+
   return createServer((request, response) => {
-    void handleRequest(relay, log, request, response);
+    void handleRequest(relay, log, report, request, response);
   });
 }
 
@@ -212,16 +226,14 @@ export function createRelayServer(relay: Relay, log: Logger = logToStdout): Serv
  * Starts the HTTP service of a relay on the address and port of its configuration, or on those given.
  *
  * @param relay The relay.
- * @param options The logger and an address and port that replace the configured ones. Port 0 picks a free one.
+ * @param options The logger, the fatal handler and an address and port that replace the configured ones. Port 0
+ * picks a free one.
  * @returns The running service.
  */
-export async function startRelayServer(
-  relay: Relay,
-  options: { readonly log?: Logger; readonly host?: string; readonly port?: number } = {}
-): Promise<RunningServer> {
+export async function startRelayServer(relay: Relay, options: ServerOptions = {}): Promise<RunningServer> {
   const log = options.log ?? logToStdout;
   const running = await listen(
-    createRelayServer(relay, log),
+    createRelayServer(relay, log, options.onFatal),
     options.host ?? relay.config.host,
     options.port ?? relay.config.port
   );

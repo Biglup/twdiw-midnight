@@ -22,7 +22,7 @@ import { type Deployment, normalizePhoneNumber, presentationNonce } from "@biglu
 import { type Credential, type PresentationResult, verifyPresentation } from "@biglup/twdiw-verify";
 
 import type { OperatorConfig } from "./config.js";
-import { OperatorError } from "./errors.js";
+import { isWasmTrap, OperatorError } from "./errors.js";
 import { checkCredentialStatus, type StatusFetcher } from "./status.js";
 
 /** The longest presentation, in bytes of UTF-8, the operator verifies. */
@@ -58,6 +58,7 @@ export function isAcceptedIssuer(credential: Credential, deployment: Deployment)
  * @param now The current time in seconds since the Unix epoch.
  * @returns The verification result.
  * @throws {OperatorError} INVALID_REQUEST if the library refuses the input as malformed.
+ * @throws {Error} A WebAssembly trap, unchanged, so the service treats it as fatal.
  */
 function runVerifier(presentation: string, config: OperatorConfig, nonce: string, now: number): PresentationResult {
   try {
@@ -68,7 +69,11 @@ function runVerifier(presentation: string, config: OperatorConfig, nonce: string
       clockSkew: config.clockSkewSeconds,
       maxInputLength: MAX_PRESENTATION_BYTES
     });
-  } catch {
+  } catch (error) {
+    if (isWasmTrap(error)) {
+      throw error;
+    }
+
     throw new OperatorError("INVALID_REQUEST", "presentation");
   }
 }

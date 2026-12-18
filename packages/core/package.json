@@ -30,6 +30,8 @@
   "dependencies": {
     "@biglup/twdiw-midnight-contract": "0.1.0",
     "@midnight-ntwrk/compact-runtime": "0.22.0",
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.0",
     "@noble/hashes": "2.5.0"
   }
 }

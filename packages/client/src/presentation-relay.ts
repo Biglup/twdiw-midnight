@@ -32,8 +32,8 @@ export const DEFAULT_PRESENTATION_TIMEOUT_MS = 300_000;
 
 /** Options of {@link startPresentation}. */
 export interface StartPresentationOptions {
-  /** The holder the presentation is bound to. */
-  readonly holder: Pick<Holder, "holderCommitment">;
+  /** The holder the presentation is bound to, by its commitment and encryption key. */
+  readonly holder: Pick<Holder, "holderCommitment" | "encryptionKey">;
   /** The request time in seconds since the Unix epoch. Defaults to the system clock. */
   readonly timestamp?: number;
   /** The HTTP client. Defaults to the global fetch. */
@@ -207,8 +207,8 @@ function sleep(milliseconds: number, signal: AbortSignal | undefined): Promise<v
 
 /**
  * Opens a presentation session at a relay for the holder. The relay answers with a link to an OID4VP request
- * whose nonce binds the presentation to the holder commitment and the request time; the app shows it as a QR
- * code or opens it as a deep link, and then waits for the presentation with
+ * whose nonce binds the presentation to the holder commitment, the holder's encryption key and the request
+ * time; the app shows it as a QR code or opens it as a deep link, and then waits for the presentation with
  * {@link PresentationSession.waitForPresentation}, which polls the relay until the wallet answered, the time
  * runs out or the signal aborts. The presentation goes to the operators with the same holder and request
  * time. The function works in browsers and in Node.js alike.
@@ -239,7 +239,11 @@ export async function startPresentation(
         fetch,
         relayUrl,
         "/v1/sessions",
-        { holderCommitment: bytesToHex(options.holder.holderCommitment), timestamp },
+        {
+          holderCommitment: bytesToHex(options.holder.holderCommitment),
+          encryptionKey: bytesToHex(options.holder.encryptionKey),
+          timestamp
+        },
         signal
       )
     )

@@ -235,6 +235,7 @@ describe("relay command line", () => {
     try {
       const answer = await call(running, "/v1/sessions", {
         holderCommitment: "00".repeat(32),
+        encryptionKey: "09".repeat(32),
         timestamp: Math.floor(Date.now() / 1000)
       });
 

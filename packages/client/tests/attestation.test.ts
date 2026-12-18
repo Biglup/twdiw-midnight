@@ -23,6 +23,7 @@ import {
   attestationExpiry,
   attestationMessage,
   bytesToHex,
+  generateEncryptionKeyPair,
   nullifier,
   scalarToHex,
   verifyAttestationSignature
@@ -43,6 +44,7 @@ import {
   claimBinding,
   ClientError,
   createHolder,
+  type Fetch,
   fetchOperatorSet,
   type OperatorFailure,
   proveForApp,
@@ -96,7 +98,10 @@ function url(index: number): string {
  */
 async function attestNewHolder(tampers: readonly Tamper[] = [], unreachable: readonly string[] = []) {
   const holder = createHolder();
-  const recorder = recordingFetch(tampers, unreachable);
+  const recorder = recordingFetch(tampers, unreachable, [], {
+    holder,
+    deploymentId: generated.deployment.deploymentId
+  });
   const reported: OperatorFailure[] = [];
   const attestation = await requestAttestation({
     operators: urls,
@@ -333,14 +338,19 @@ describe("requestAttestation", () => {
 
   it("reports an operator that returns another expiry or an invalid signature", async () => {
     const holder = createHolder();
-    const { fetch } = recordingFetch([
-      { url: url(1), path: "/v1/sign", change: (body) => ({ ...body, expiry: Number(body["expiry"]) + 86_400 }) },
-      {
-        url: url(2),
-        path: "/v1/sign",
-        change: (body) => ({ ...body, signature: { ...(body["signature"] as object), response: scalarToHex(1n) } })
-      }
-    ]);
+    const { fetch } = recordingFetch(
+      [
+        { url: url(1), path: "/v1/sign", change: (body) => ({ ...body, expiry: Number(body["expiry"]) + 86_400 }) },
+        {
+          url: url(2),
+          path: "/v1/sign",
+          change: (body) => ({ ...body, signature: { ...(body["signature"] as object), response: scalarToHex(1n) } })
+        }
+      ],
+      [],
+      [],
+      { holder, deploymentId: generated.deployment.deploymentId }
+    );
     const error = await clientError(
       requestAttestation({
         operators: urls,
@@ -356,6 +366,94 @@ describe("requestAttestation", () => {
       { url: url(1), stage: "sign", reason: "EXPIRY_MISMATCH" },
       { url: url(2), stage: "sign", reason: "INVALID_SIGNATURE" }
     ]);
+  });
+
+  it("skips an operator whose answer is encrypted to another key", async () => {
+    const tamper: Tamper = {
+      url: url(1),
+      path: "/v1/share",
+      change: (body) => body,
+      recipientKey: generateEncryptionKeyPair().publicKey
+    };
+    const { attestation, reported } = await attestNewHolder([tamper]);
+
+    expect(reported).toEqual([{ url: url(1), stage: "share", reason: "INVALID_ANSWER" }]);
+    expect(signers(attestation)).toEqual([2, 3]);
+  });
+
+  it("skips an operator whose signing answer does not open or names another operator in the clear", async () => {
+    const tampers: Tamper[] = [
+      { url: url(1), path: "/v1/sign", change: (body) => body, recipientKey: generateEncryptionKeyPair().publicKey }
+    ];
+    const holder = createHolder();
+    const recorder = recordingFetch(tampers, [], [], { holder, deploymentId: generated.deployment.deploymentId });
+    const clear: Fetch = async (input, init) => {
+      const response = await recorder.fetch(input, init);
+
+      if (input !== url(2) + "/v1/sign") {
+        return response;
+      }
+
+      const body = (await response.json()) as Record<string, unknown>;
+
+      return Response.json({ ...body, index: 3 });
+    };
+    const error = await clientError(
+      requestAttestation({
+        operators: urls,
+        holder,
+        presentation: presentationFor(generated, holder),
+        timestamp: NOW,
+        fetch: clear
+      })
+    );
+
+    expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
+    expect(error.failures).toEqual([
+      { url: url(1), stage: "sign", reason: "INVALID_ANSWER" },
+      { url: url(2), stage: "sign", reason: "INDEX_MISMATCH" }
+    ]);
+  });
+
+  it("sends the holder's encryption key and never receives a partial, seed or signature in the clear", async () => {
+    const holder = createHolder();
+    const bodies: string[] = [];
+    const answers: string[] = [];
+    const watching: Fetch = async (input, init) => {
+      const response = await globalThis.fetch(input, init);
+
+      if (typeof init?.body === "string") {
+        bodies.push(init.body);
+        answers.push(await response.clone().text());
+      }
+
+      return response;
+    };
+    const attestation = await requestAttestation({
+      operators: urls,
+      holder,
+      presentation: presentationFor(generated, holder),
+      timestamp: NOW,
+      fetch: watching
+    });
+    const signatures = attestation.signatures.flatMap((signature) =>
+      signature === undefined ? [] : [scalarToHex(signature.response)]
+    );
+
+    expect(bodies.length).toBe(4);
+
+    for (const body of bodies) {
+      expect(JSON.parse(body)).toMatchObject({ encryptionKey: bytesToHex(holder.encryptionKey) });
+    }
+
+    for (const answer of answers) {
+      expect(Object.keys(JSON.parse(answer) as object).sort()).toEqual(["ciphertext", "ephemeralKey", "index"]);
+      expect(answer).not.toContain(bytesToHex(attestation.seed));
+
+      for (const signature of signatures) {
+        expect(answer).not.toContain(signature);
+      }
+    }
   });
 
   it("replaces an operator that never gives its partial", async () => {
@@ -419,7 +517,9 @@ describe("requestAttestation", () => {
     const holder = createHolder();
     const { fetch } = recordingFetch(
       [{ url: url(3), path: "/v1/sign", change: (body) => ({ ...body, index: 1 }) }],
-      [url(1)]
+      [url(1)],
+      [],
+      { holder, deploymentId: generated.deployment.deploymentId }
     );
     const error = await clientError(
       requestAttestation({
@@ -440,7 +540,7 @@ describe("requestAttestation", () => {
 
   it("reports the refusals of the operators", async () => {
     const holder = createHolder();
-    const presentation = presentationFor(generated, createHolder());
+    const presentation = presentationFor(generated, holder, { notBefore: NOW - 100_000, expiresAt: NOW - 10_000 });
     const error = await clientError(requestAttestation({ operators: urls, holder, presentation, timestamp: NOW }));
 
     expect(error.code).toBe("NOT_ENOUGH_OPERATORS");
@@ -449,6 +549,40 @@ describe("requestAttestation", () => {
       "INVALID_PRESENTATION",
       "INVALID_PRESENTATION"
     ]);
+  });
+
+  it.each([
+    ["another holder", () => createHolder()],
+    [
+      "the same commitment with another encryption key",
+      (holder: ReturnType<typeof createHolder>) => createHolder(holder.holderSecret)
+    ]
+  ])("refuses a presentation bound to %s before sending it to any operator", async (_, other) => {
+    const holder = createHolder();
+    const recorder = recordingFetch();
+    const error = await clientError(
+      requestAttestation({
+        operators: urls,
+        holder,
+        presentation: presentationFor(generated, other(holder)),
+        timestamp: NOW,
+        fetch: recorder.fetch
+      })
+    );
+
+    expect(error.code).toBe("PRESENTATION_NOT_BOUND");
+    expect(recorder.requested.every((address) => address.endsWith("/v1/info"))).toBe(true);
+  });
+
+  it("refuses a presentation that cannot be read as bound to the holder", async () => {
+    const holder = createHolder();
+    const recorder = recordingFetch();
+    const error = await clientError(
+      requestAttestation({ operators: urls, holder, presentation: "a.%%%.b", timestamp: NOW, fetch: recorder.fetch })
+    );
+
+    expect(error.code).toBe("PRESENTATION_NOT_BOUND");
+    expect(recorder.requested.every((address) => address.endsWith("/v1/info"))).toBe(true);
   });
 
   it("refuses a presentation that does not disclose a phone number before contacting any operator for a share", async () => {

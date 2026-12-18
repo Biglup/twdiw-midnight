@@ -166,13 +166,14 @@ export function parseWalletResponse(body: string): WalletResponse {
 
 /**
  * Carries a presentation from the wallet app to the holder client. The holder client opens a session for
- * its holder commitment and request time; the relay answers with a link to a signed OID4VP request object
- * whose nonce is the presentation nonce of that commitment, so the presentation the wallet makes is bound to
- * the holder. The wallet posts the presentation back with direct_post, and the holder client collects it
- * once. Sessions live in memory only, for a short lifetime, and a presentation is deleted when it is
- * collected. The relay checks that a posted presentation verifies for the session's nonce and audience and
- * that its credentials come from accepted issuers, so that only such a presentation can fill the session, but
- * it reads no claim from it: the operators verify it in full.
+ * its holder commitment, encryption key and request time; the relay answers with a link to a signed OID4VP
+ * request object whose nonce is the presentation nonce of those values, so the presentation the wallet makes
+ * is bound to the holder and the operators encrypt their answers to the holder's key. The wallet posts the
+ * presentation back with direct_post, and the holder client collects it once. Sessions live in memory only, for
+ * a short lifetime, and a presentation is deleted when it is collected. The relay checks that a posted
+ * presentation verifies for the session's nonce and audience and that its credentials come from accepted
+ * issuers, so that only such a presentation can fill the session, but it reads no claim from it: the operators
+ * verify it in full.
  */
 export class Relay {
   /** The validated configuration the relay runs with. */
@@ -215,9 +216,9 @@ export class Relay {
   }
 
   /**
-   * Opens a session for a holder commitment and request time.
+   * Opens a session for a holder commitment, encryption key and request time.
    *
-   * @param request The holder commitment and the request time.
+   * @param request The holder commitment, the holder's encryption key and the request time.
    * @returns The session identifier, the wallet link and the expiry.
    * @throws {OperatorError} STALE_TIMESTAMP if the request time is outside the clock skew, SESSION_LIMIT if
    * too many sessions are open.
@@ -240,6 +241,7 @@ export class Relay {
     const state = randomId();
     const nonce = presentationNonce(
       request.holderCommitment,
+      request.encryptionKey,
       config.deployment.deploymentId,
       BigInt(request.timestamp)
     );

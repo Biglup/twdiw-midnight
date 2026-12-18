@@ -25,6 +25,7 @@ import {
   persistentHash,
   type Value
 } from "@midnight-ntwrk/compact-runtime";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -33,6 +34,7 @@ import {
   hashPhoneNumber,
   holderCommitment,
   nullifier,
+  PRESENTATION_NONCE_TAG,
   presentationNonce,
   proveDleq,
   signAttestation,
@@ -150,7 +152,9 @@ describe("known answers", () => {
   });
 
   it("pins presentationNonce", () => {
-    expect(presentationNonce(filled(3), filled(2), EXPIRY)).toBe("Qn0eKELsHIEkNxnpvUvqrPdWpwOOZCTMXg8mXhRBbrY");
+    expect(presentationNonce(filled(3), filled(8), filled(2), EXPIRY)).toBe(
+      "CtxjJZJ1_zdsXXjiKbAy17XoBr-LXsTOh8XWxA99n-M"
+    );
   });
 });
 
@@ -191,5 +195,19 @@ describe("independent encodings", () => {
     ]);
 
     expect(nullifier(filled(2), filled(4), filled(6))).toEqual(expected);
+  });
+
+  it("computes presentationNonce as base64url SHA-256 of the length-prefixed tag, the commitment, the key, the id and the time", () => {
+    const label = Buffer.from("twdiw-midnight:presentation-nonce:v2", "ascii");
+    const time = Buffer.alloc(8);
+
+    time.writeBigUInt64LE(EXPIRY);
+
+    const expected = createHash("sha256")
+      .update(Buffer.concat([Buffer.of(label.length), label, filled(3), filled(8), filled(2), time]))
+      .digest("base64url");
+
+    expect(PRESENTATION_NONCE_TAG).toBe("twdiw-midnight:presentation-nonce:v2");
+    expect(presentationNonce(filled(3), filled(8), filled(2), EXPIRY)).toBe(expected);
   });
 });

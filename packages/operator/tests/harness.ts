@@ -24,9 +24,14 @@ import {
   bytesToHex,
   decodeSignature,
   deploymentToJson,
+  type EncryptionKeyPair,
+  generateEncryptionKeyPair,
   generateHolderSecret,
+  hexToBytes,
   holderCommitment,
-  presentationNonce
+  openResponse,
+  presentationNonce,
+  type ResponseRoute
 } from "@biglup/twdiw-midnight-core";
 import {
   createPresentation,
@@ -54,7 +59,8 @@ import {
   Relay,
   type RelaySigningJwk,
   type RunningServer,
-  type SignResponse,
+  type ShareResult,
+  type SignResult,
   startOperatorServer,
   startRelayServer,
   type StatusFetcher
@@ -176,10 +182,14 @@ export async function startOperators(
 
 /** A holder ready to ask for an attestation. */
 export interface TestHolder {
+  /** The identifier of the deployment the holder asks. */
+  readonly deploymentId: Uint8Array;
   /** The holder secret. */
   readonly holderSecret: Uint8Array;
   /** The holder commitment. */
   readonly holderCommitment: Uint8Array;
+  /** The key pair the operators encrypt their answers to. */
+  readonly encryptionKeys: EncryptionKeyPair;
   /** The presentation bound to the commitment. */
   readonly presentation: string;
   /** The request time. */
@@ -192,26 +202,34 @@ export interface HolderOptions {
   readonly credential?: CredentialOptions;
   /** The audience the presentation is made for. Defaults to {@link AUDIENCE}. */
   readonly audience?: string;
-  /** The nonce of the presentation. Defaults to the nonce of the holder commitment and request time. */
+  /**
+   * The nonce of the presentation. Defaults to the nonce of the holder commitment, encryption key and request
+   * time.
+   */
   readonly nonce?: string;
   /** The request time. Defaults to {@link NOW}. */
   readonly timestamp?: number;
+  /** The key pair the operators encrypt their answers to. Defaults to a fresh one. */
+  readonly encryptionKeys?: EncryptionKeyPair;
   /** How many copies of the credential the presentation carries. Defaults to 1. */
   readonly credentialCount?: number;
 }
 
 /**
- * Creates a holder and a presentation of a fixture phone number card bound to its commitment.
+ * Creates a holder and a presentation of a fixture phone number card bound to its commitment and encryption key.
  *
  * @param deployment The deployment.
  * @param options What to change from a valid request.
  * @returns The holder.
  */
 export function testHolder(deployment: GeneratedDeployment, options: HolderOptions = {}): TestHolder {
+  const { deploymentId } = deployment.deployment;
   const holderSecret = generateHolderSecret();
   const commitment = holderCommitment(holderSecret);
+  const encryptionKeys = options.encryptionKeys ?? generateEncryptionKeyPair();
   const timestamp = options.timestamp ?? NOW;
-  const nonce = options.nonce ?? presentationNonce(commitment, deployment.deployment.deploymentId, BigInt(timestamp));
+  const nonce =
+    options.nonce ?? presentationNonce(commitment, encryptionKeys.publicKey, deploymentId, BigInt(timestamp));
   const presentation = createPresentation({
     credentials: Array.from({ length: options.credentialCount ?? 1 }, () =>
       issueCredential({ now: NOW, ...options.credential })
@@ -221,7 +239,7 @@ export function testHolder(deployment: GeneratedDeployment, options: HolderOptio
     now: NOW
   });
 
-  return { holderSecret, holderCommitment: commitment, presentation, timestamp };
+  return { deploymentId, holderSecret, holderCommitment: commitment, encryptionKeys, presentation, timestamp };
 }
 
 /**
@@ -234,8 +252,34 @@ export function shareBody(holder: TestHolder): Record<string, unknown> {
   return {
     presentation: holder.presentation,
     holderCommitment: bytesToHex(holder.holderCommitment),
+    encryptionKey: bytesToHex(holder.encryptionKeys.publicKey),
     timestamp: holder.timestamp
   };
+}
+
+/**
+ * Opens a sealed answer of /v1/share or /v1/sign with the holder's secret key, for the operator index the
+ * answer names in the clear.
+ *
+ * @param holder The holder the answer is encrypted to.
+ * @param route The route that answered.
+ * @param body The parsed answer.
+ * @returns The parsed plaintext.
+ * @throws {Error} If the answer does not open.
+ */
+export function openAnswer(holder: TestHolder, route: ResponseRoute, body: Record<string, unknown>): unknown {
+  const plaintext = openResponse({
+    deploymentId: holder.deploymentId,
+    operatorIndex: Number(body["index"]),
+    route,
+    holderCommitment: holder.holderCommitment,
+    timestamp: BigInt(holder.timestamp),
+    ephemeralKey: hexToBytes("Ephemeral key", String(body["ephemeralKey"]), 32),
+    ciphertext: hexToBytes("Ciphertext", String(body["ciphertext"]), String(body["ciphertext"]).length / 2),
+    secretKey: holder.encryptionKeys.secretKey
+  });
+
+  return JSON.parse(new TextDecoder().decode(plaintext));
 }
 
 /** An answer of an operator. */
@@ -276,7 +320,7 @@ export async function call(server: RunningServer, path: string, body?: unknown):
 }
 
 /**
- * Collects the partials of the given operators for a holder.
+ * Collects the partials of the given operators for a holder and opens them.
  *
  * @param servers The operator services.
  * @param holder The holder.
@@ -294,7 +338,7 @@ export async function collectPartials(
         throw new Error(`Share failed with ${String(answer.body["error"])}`);
       }
 
-      return answer.body;
+      return openAnswer(holder, "share", answer.body) as ShareResult & Record<string, unknown>;
     })
   );
 }
@@ -305,9 +349,9 @@ export async function collectPartials(
  *
  * @param servers The operator services that take part.
  * @param holder The holder.
- * @returns The answers of /v1/sign, in the order of the services.
+ * @returns The opened answers of /v1/sign, in the order of the services.
  */
-export async function attest(servers: readonly RunningServer[], holder: TestHolder): Promise<SignResponse[]> {
+export async function attest(servers: readonly RunningServer[], holder: TestHolder): Promise<SignResult[]> {
   const partials = await collectPartials(servers, holder);
 
   return Promise.all(
@@ -318,7 +362,7 @@ export async function attest(servers: readonly RunningServer[], holder: TestHold
         throw new Error(`Sign failed with ${String(answer.body["error"])}`);
       }
 
-      return answer.body as unknown as SignResponse;
+      return openAnswer(holder, "sign", answer.body) as SignResult;
     })
   );
 }
@@ -328,13 +372,13 @@ export async function attest(servers: readonly RunningServer[], holder: TestHold
  *
  * @param deployment The deployment.
  * @param holder The holder.
- * @param signed The answers of /v1/sign of at least t operators.
+ * @param signed The opened answers of /v1/sign of at least t operators.
  * @returns The disclosed nullifier.
  */
 export async function proveWithContract(
   deployment: GeneratedDeployment,
   holder: TestHolder,
-  signed: readonly SignResponse[]
+  signed: readonly SignResult[]
 ): Promise<Uint8Array> {
   const [first] = signed;
 

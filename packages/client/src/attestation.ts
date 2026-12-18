@@ -29,17 +29,19 @@ import {
   deriveSeed,
   hexToBytes,
   type PartialEvaluation,
+  type ResponseRoute,
   verifyAttestationSignature,
   verifyPartial
 } from "@biglup/twdiw-midnight-core";
 
 import { ClientError, OperatorFault, type OperatorFailure, type OperatorStage } from "./errors.js";
 import type { Holder } from "./holder.js";
-import { presentedPhoneNumber } from "./presentation.js";
+import { assertPresentationNonce, presentedPhoneNumber } from "./presentation.js";
 import {
   callOperator,
   encodePartial,
   type Fetch,
+  openSealedAnswer,
   type OperatorInfo,
   parseInfo,
   parseShare,
@@ -252,6 +254,7 @@ class AttestationRun {
     this.body = {
       presentation: request.presentation,
       holderCommitment: bytesToHex(request.holder.holderCommitment),
+      encryptionKey: bytesToHex(request.holder.encryptionKey),
       timestamp: request.timestamp
     };
     this.expiry = BigInt(attestationExpiry(request.timestamp, set.deployment.lifetimeSeconds));
@@ -268,6 +271,36 @@ class AttestationRun {
   }
 
   /**
+   * Calls a route of an operator and opens its answer with the holder's encryption key, for the deployment,
+   * the operator's index, the route, the holder commitment and the request time.
+   *
+   * @param endpoint The operator.
+   * @param route The route.
+   * @param body The JSON body.
+   * @returns The parsed JSON of the opened answer.
+   * @throws {OperatorFault} If the call fails, or the answer is malformed, names another operator or does not open.
+   */
+  private async callSealed(endpoint: OperatorEndpoint, route: ResponseRoute, body: object): Promise<unknown> {
+    const answer = await callOperator(
+      this.fetch,
+      endpoint.url,
+      `/v1/${route}`,
+      body,
+      undefined,
+      this.request.timeoutMs
+    );
+
+    return openSealedAnswer(answer, endpoint.index, (sealed) =>
+      this.request.holder.openResponse(sealed, {
+        deploymentId: this.set.deployment.deploymentId,
+        operatorIndex: endpoint.index,
+        route,
+        timestamp: BigInt(this.request.timestamp)
+      })
+    );
+  }
+
+  /**
    * Asks the next waiting operators for their partials and keeps those whose proof checks against the
    * public share the deployment lists for them.
    *
@@ -280,9 +313,7 @@ class AttestationRun {
     const results = await Promise.all(
       asked.map(async (endpoint) => {
         try {
-          const partial = parseShare(
-            await callOperator(this.fetch, endpoint.url, "/v1/share", this.body, undefined, this.request.timeoutMs)
-          );
+          const partial = parseShare(await this.callSealed(endpoint, "share", this.body));
           const publicShare = this.set.deployment.operators[endpoint.index - 1]?.publicShare;
 
           if (partial.index !== endpoint.index || publicShare === undefined) {
@@ -369,16 +400,7 @@ class AttestationRun {
         this.signTried.add(endpoint.index);
 
         try {
-          const answer = parseSign(
-            await callOperator(
-              this.fetch,
-              endpoint.url,
-              "/v1/sign",
-              { ...this.body, partials },
-              undefined,
-              this.request.timeoutMs
-            )
-          );
+          const answer = parseSign(await this.callSealed(endpoint, "sign", { ...this.body, partials }));
 
           return { index: endpoint.index, signature: this.checkSignature(endpoint, answer, seed) };
         } catch (error) {
@@ -442,17 +464,20 @@ class AttestationRun {
 
 /**
  * Obtains an attestation from t operators of a deployment. The client checks that every operator reports
- * the same deployment, sends the presentation to t operators for their PRF partials and checks each proof
- * against the published public share, asking further operators in place of those that fail. It computes the
+ * the same deployment and that the presentation carries the holder's own nonce, sends the presentation with the
+ * holder's encryption key to t operators for their PRF partials, opens each answer with the holder's secret key
+ * and checks each proof against the published public share, asking further operators in place of those that
+ * fail. It computes the
  * seed itself, then asks t operators that gave valid partials to sign with all of them, and accepts a
  * signature only if the operator's seed and expiry match and the signature verifies under its listed key.
- * Operators that fail at any step are skipped and reported through the failures.
+ * Operators that fail at any step, including those whose answer does not open, are skipped and reported
+ * through the failures.
  *
  * @param request The operators, holder, presentation, request time and HTTP client.
  * @returns The attestation.
  * @throws {Error} If the expected deployment identifier is not 32 bytes of hexadecimal digits.
- * @throws {ClientError} If the operators disagree, too few give valid answers, or the presentation does not
- * disclose a phone number.
+ * @throws {ClientError} If the operators disagree, too few give valid answers, or the presentation is not bound
+ * to the holder's nonce or does not disclose a phone number.
  */
 export async function requestAttestation(request: AttestationRequest): Promise<Attestation> {
   const fetch = request.fetch ?? globalThis.fetch.bind(globalThis);
@@ -466,6 +491,11 @@ export async function requestAttestation(request: AttestationRequest): Promise<A
   for (const failure of set.failures) {
     request.onFailure?.(failure);
   }
+
+  assertPresentationNonce(
+    request.presentation,
+    request.holder.nonceFor(set.deployment.deploymentId, request.timestamp)
+  );
 
   const phoneNumber = presentedPhoneNumber(request.presentation, set.deployment.phoneClaim);
 

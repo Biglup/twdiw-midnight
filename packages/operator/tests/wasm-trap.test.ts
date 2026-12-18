@@ -200,7 +200,11 @@ describe("relay service on a trap inside a refusal mapping", () => {
    * @returns The link.
    */
   async function openLink(): Promise<string> {
-    const answer = await call(server, "/v1/sessions", { holderCommitment: "00".repeat(32), timestamp: NOW });
+    const answer = await call(server, "/v1/sessions", {
+      holderCommitment: "00".repeat(32),
+      encryptionKey: "09".repeat(32),
+      timestamp: NOW
+    });
 
     return String(answer.body["link"]);
   }

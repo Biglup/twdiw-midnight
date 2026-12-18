@@ -136,12 +136,45 @@ no-store`. Bodies are at most 256 KiB and the presentation at most 64 KiB.
 | Route | Answer |
 |-------|--------|
 | `GET /v1/info` | The operator's `index`, `clockSkewSeconds`, `credentialTypeId` and the whole `deployment`. A holder client uses it to check that all operators agree. |
-| `POST /v1/share` | Body `{presentation, holderCommitment, timestamp}`. Verifies the presentation and answers the operator's PRF partial `{index, partial, dleqProof}` for the phone number. |
-| `POST /v1/sign` | Body `{presentation, holderCommitment, timestamp, partials}` with the partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, uses its own evaluation for its own index, and answers `{index, signature, seed, expiry}`. |
+| `POST /v1/share` | Body `{presentation, holderCommitment, encryptionKey, timestamp}`. Verifies the presentation and answers the operator's PRF partial `{index, partial, dleqProof}` for the phone number, sealed to `encryptionKey`. |
+| `POST /v1/sign` | Body `{presentation, holderCommitment, encryptionKey, timestamp, partials}` with the opened partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, uses its own evaluation for its own index, and answers `{index, signature, seed, expiry}`, sealed to `encryptionKey`. |
 
-`holderCommitment` is 64 hexadecimal digits and `timestamp` is the request time in seconds. The nonce the presentation
-must carry is computed from the commitment, the deployment identifier and the timestamp, and the audience must be the
-deployment's `audience`.
+`holderCommitment` is 64 hexadecimal digits, `encryptionKey` is the holder's X25519 public key as 64 hexadecimal
+digits and `timestamp` is the request time in seconds. The nonce the presentation must carry is
+`base64url(SHA-256(len(tag) || tag || holderCommitment || encryptionKey || deploymentId || timestamp))` with the tag
+`twdiw-midnight:presentation-nonce:v2` and the timestamp as 8 bytes, least significant first, and the audience must be
+the deployment's `audience`. A request whose `encryptionKey` is not the one the nonce commits to is refused as
+`INVALID_PRESENTATION` with the nonce mismatch reason, so a copy of a presentation cannot be sent with another key.
+
+### Sealed answers
+
+A successful `/v1/share` or `/v1/sign` answers `{index, ephemeralKey, ciphertext}`. `index` is the operator's index in
+the clear. `ephemeralKey` (64 hexadecimal digits) and `ciphertext` (hexadecimal digits) hold the JSON of the answer
+described above, encrypted to the holder's `encryptionKey`:
+
+1. The operator makes a fresh X25519 key pair for the answer; its public key is `ephemeralKey`.
+2. `shared = X25519(ephemeral secret, encryptionKey)`. An all-zero result, or an `encryptionKey` of low order, is
+   refused as `INVALID_REQUEST` with reason `encryptionKey`.
+3. `key = HKDF-SHA256(ikm = shared, salt = ephemeralKey || encryptionKey, info = "twdiw-midnight:response:v1")`, 32
+   bytes.
+4. `ciphertext = ChaCha20-Poly1305(key, nonce = 12 zero bytes, aad).encrypt(JSON)`, followed by its 16-byte tag. A
+   zero nonce is safe because every key is used for one answer only.
+
+The associated data binds the answer to its context, with this fixed layout:
+
+| Bytes | Field |
+|-------|-------|
+| 32 | `deploymentId` |
+| 1 | operator index |
+| 1 | length of the route name |
+| 4 or 5 | route name in ASCII, `share` or `sign` |
+| 32 | `holderCommitment` |
+| 8 | `timestamp`, least significant byte first |
+| 32 | `ephemeralKey` |
+| 32 | `encryptionKey` |
+
+The holder opens the answer with its secret key and the context it expects. An answer that does not open, for another
+deployment, operator, route, commitment or time, is treated as an invalid answer and the operator is skipped.
 
 A refusal has the body `{requestId, error, reason}`. `reason` is a fixed name, such as the result code of twdiw-verify,
 and is left out when the code says it all. The codes are:
@@ -182,8 +215,17 @@ The relay routes and their codes are in [presentation-relay.md](presentation-rel
 ## What an operator sees
 
 To verify a presentation the operator reads everything in it, as any verifier does. In particular it sees the holder's
-phone number. For the signature it also learns the holder commitment, the request time and, after combining the
-partials in `/v1/sign`, the holder's seed.
+phone number. For the signature it also learns the holder commitment, the holder's encryption key, the request time
+and, after combining the partials in `/v1/sign`, the holder's seed. Its answers are encrypted to the holder's key, so
+a relay that follows the protocol, an observer of the network and anyone else holding a copy of the presentation see
+the phone number but not the partials, the seed or the signatures. A relay that rewrites the nonce with its own key can
+read the answers for the presentations it handles; the holder's client refuses such a presentation, and the relay must
+be trusted like an operator, see [presentation-relay.md](presentation-relay.md).
+
+In version 1 evaluation is not oblivious: each operator computes the seed itself in `/v1/sign`. One compromised
+operator can therefore log (phone number, seed) pairs for the holders it serves and link their on-chain nullifiers to
+their numbers, without the help of any other operator. Oblivious evaluation, where no single operator sees both, is
+future work.
 
 That is enough to do harm if it is kept. A phone number with the seed lets anyone compute the holder's nullifier for
 every app context and look for it on the chain, which links the holder's activity across apps. A stored phone
@@ -195,7 +237,8 @@ operators being independent of one another.
 An operator must never store:
 
 - the presentation, any part of it, or the phone number;
-- the nonce, the holder commitment or the request time together with anything that identifies the caller;
+- the nonce, the holder commitment, the encryption key or the request time together with anything that identifies the
+  caller;
 - the seed, the partials it receives or the signature it makes.
 
 The service writes nothing to disk and keeps no state between requests other than its configuration. Keep it that

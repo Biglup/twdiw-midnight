@@ -18,7 +18,16 @@
  * limitations under the License.
  */
 
-import { bytesToHex, generateHolderSecret, holderCommitment, presentationNonce } from "@biglup/twdiw-midnight-core";
+import {
+  bytesToHex,
+  type EncryptionKeyPair,
+  generateEncryptionKeyPair,
+  generateHolderSecret,
+  hexToBytes,
+  holderCommitment,
+  openResponse,
+  presentationNonce
+} from "@biglup/twdiw-midnight-core";
 import { createTestKey, DEFAULT_PHONE_CLAIM, didFromJwk } from "@biglup/twdiw-midnight-fixtures";
 import { createPublicKey, verify } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,23 +49,34 @@ import {
 
 const PHONE_NUMBER = "0987654321";
 
-/** A holder of the tests: a commitment and the body that opens a session for it. */
+/** A holder of the tests: a commitment, an encryption key pair and the body that opens a session for them. */
 interface SessionHolder {
   /** The holder commitment. */
   readonly commitment: Uint8Array;
+  /** The key pair the operators encrypt their answers to. */
+  readonly encryptionKeys: EncryptionKeyPair;
   /** The body of POST /v1/sessions. */
-  readonly body: { holderCommitment: string; timestamp: number };
+  readonly body: { holderCommitment: string; encryptionKey: string; timestamp: number };
 }
 
 /**
- * Creates a holder with a fresh commitment.
+ * Creates a holder with a fresh commitment and encryption key pair.
  *
  * @returns The holder.
  */
 function newHolder(): SessionHolder {
   const commitment = holderCommitment(generateHolderSecret());
+  const encryptionKeys = generateEncryptionKeyPair();
 
-  return { commitment, body: { holderCommitment: bytesToHex(commitment), timestamp: NOW } };
+  return {
+    commitment,
+    encryptionKeys,
+    body: {
+      holderCommitment: bytesToHex(commitment),
+      encryptionKey: bytesToHex(encryptionKeys.publicKey),
+      timestamp: NOW
+    }
+  };
 }
 
 /**
@@ -154,7 +174,12 @@ describe("presentation relay", () => {
       response_mode: "direct_post",
       client_id: relay.deployment.deployment.audience,
       response_uri: RELAY_PUBLIC_URL + "/v1/responses",
-      nonce: presentationNonce(holder.commitment, relay.deployment.deployment.deploymentId, BigInt(NOW)),
+      nonce: presentationNonce(
+        holder.commitment,
+        holder.encryptionKeys.publicKey,
+        relay.deployment.deployment.deploymentId,
+        BigInt(NOW)
+      ),
       state: requestUri.slice((RELAY_PUBLIC_URL + "/v1/requests/").length),
       client_metadata: { vp_formats: { jwt_vc: { alg: ["ES256"] }, jwt_vp: { alg: ["ES256"] } } },
       iss: relay.clientId,
@@ -201,7 +226,7 @@ describe("presentation relay", () => {
     ).toBe(404);
   });
 
-  it("hands over a presentation the operators accept for the holder commitment", async () => {
+  it("hands over a presentation the operators accept for the holder commitment and encryption key", async () => {
     const holder = newHolder();
     const operators = await startOperators(relay.deployment.configs, new StatusFixtures());
 
@@ -219,8 +244,20 @@ describe("presentation relay", () => {
 
       const share = await call(operator, "/v1/share", { ...holder.body, presentation: received.body["presentation"] });
 
+      const opened = openResponse({
+        deploymentId: relay.deployment.deployment.deploymentId,
+        operatorIndex: 1,
+        route: "share",
+        holderCommitment: holder.commitment,
+        timestamp: BigInt(NOW),
+        ephemeralKey: hexToBytes("Ephemeral key", String(share.body["ephemeralKey"]), 32),
+        ciphertext: Buffer.from(String(share.body["ciphertext"]), "hex"),
+        secretKey: holder.encryptionKeys.secretKey
+      });
+
       expect(share.status).toBe(200);
       expect(share.body["index"]).toBe(1);
+      expect(JSON.parse(new TextDecoder().decode(opened))).toMatchObject({ index: 1 });
     } finally {
       await operators.close();
     }
@@ -299,18 +336,21 @@ describe("presentation relay", () => {
 
   it("refuses new sessions while it holds the most it can", () => {
     const holder = newHolder();
+    const request = {
+      holderCommitment: holder.commitment,
+      encryptionKey: holder.encryptionKeys.publicKey,
+      timestamp: NOW
+    };
 
     for (let count = 0; count < MAX_RELAY_SESSIONS; count += 1) {
-      relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW });
+      relay.relay.open(request);
     }
 
-    expect(() => relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW })).toThrow(
-      new OperatorError("SESSION_LIMIT")
-    );
+    expect(() => relay.relay.open(request)).toThrow(new OperatorError("SESSION_LIMIT"));
 
     relay.clock.now += RELAY_LIFETIME_SECONDS;
 
-    expect(relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW }).sessionId).toHaveLength(43);
+    expect(relay.relay.open(request).sessionId).toHaveLength(43);
   });
 
   describe("refuses malformed requests", () => {
@@ -320,6 +360,20 @@ describe("presentation relay", () => {
 
       expect(missing.body).toMatchObject({ error: "INVALID_REQUEST", reason: "holderCommitment" });
       expect(short.body).toMatchObject({ error: "INVALID_REQUEST", reason: "holderCommitment" });
+    });
+
+    it("without an encryption key or with a malformed one", async () => {
+      const { holderCommitment: commitment } = newHolder().body;
+      const missing = await call(relay.server, "/v1/sessions", { holderCommitment: commitment, timestamp: NOW });
+      const short = await call(relay.server, "/v1/sessions", {
+        holderCommitment: commitment,
+        encryptionKey: "00".repeat(31),
+        timestamp: NOW
+      });
+
+      expect(missing).toMatchObject({ status: 400, body: { error: "INVALID_REQUEST", reason: "encryptionKey" } });
+      expect(short).toMatchObject({ status: 400, body: { error: "INVALID_REQUEST", reason: "encryptionKey" } });
+      expect(relay.relay.size).toBe(0);
     });
 
     it("with a form that lacks a field or repeats one", async () => {

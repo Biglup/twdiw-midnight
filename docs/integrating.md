@@ -70,8 +70,13 @@ await new LocalStorageAttestationStore(localStorage).save(attestation);
 `requestAttestation` checks that every reachable operator reports the same deployment, asks `t` operators for their PRF
 partials and checks each proof, computes the seed itself, and then asks `t` operators to sign. It accepts a signature
 only if the operator's seed and expiry match its own and the signature verifies under the key the contract lists.
-Operators that fail are skipped and the next one is asked. `fetchOperatorSet` does the first step alone, and returns the
-deployment, which the app can compare with the published `deployment.json`.
+The operators encrypt every partial and signature to the holder's encryption key, which the presentation nonce
+commits to; the client opens them with the secret key the holder keeps in memory, and skips an operator whose answer
+does not open as `INVALID_ANSWER`. Before it sends the presentation to any operator, it checks that the presentation
+carries the nonce of the holder's own commitment and encryption key, and refuses it with `PRESENTATION_NOT_BOUND`
+otherwise. Keep the same holder object from `startPresentation` to `requestAttestation`, since a new or restored holder
+has another encryption key. Operators that fail are skipped and the next one is asked. `fetchOperatorSet` does the
+first step alone, and returns the deployment, which the app can compare with the published `deployment.json`.
 
 Both take an optional `expectedDeploymentId`, the deployment identifier of the published `deployment.json` as
 hexadecimal digits. With it, an operator that reports another deployment is skipped with the reason
@@ -179,6 +184,7 @@ The other `ClientError` codes of the holder library are:
 | `PRESENTATION_EXPIRED` | The relay forgot the session before the wallet answered. |
 | `PRESENTATION_TIMEOUT` | The wallet did not answer in time. |
 | `PRESENTATION_ABORTED` | The caller aborted the wait. |
+| `PRESENTATION_NOT_BOUND` | The presentation does not carry the nonce of this holder's commitment and encryption key, for example because the relay rewrote it or another holder object was used. Nothing was sent to the operators. |
 
 Error messages are fixed text. They never hold a phone number or a presentation.
 

@@ -36,15 +36,27 @@ function decodeBase64UrlText(text: string): string {
 }
 
 /**
+ * Reads a member of the payload of a presentation JWT.
+ *
+ * @param presentation The presentation JWT.
+ * @param name The member name.
+ * @returns The member value, or undefined if the payload is not an object or lacks the member.
+ * @throws {Error} If the payload is not base64url JSON.
+ */
+function payloadMember(presentation: string, name: string): unknown {
+  const payload: unknown = JSON.parse(decodeBase64UrlText(presentation.split(".")[1] ?? ""));
+
+  return typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)[name] : undefined;
+}
+
+/**
  * Lists the credentials of a presentation JWT, each in SD-JWT compact form.
  *
  * @param presentation The presentation JWT.
  * @returns The credentials.
  */
 function presentedCredentials(presentation: string): string[] {
-  const payload: unknown = JSON.parse(decodeBase64UrlText(presentation.split(".")[1] ?? ""));
-  const vp: unknown =
-    typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["vp"] : null;
+  const vp = payloadMember(presentation, "vp");
   const credentials: unknown =
     typeof vp === "object" && vp !== null ? (vp as Record<string, unknown>)["verifiableCredential"] : null;
 
@@ -98,4 +110,29 @@ export function presentedPhoneNumber(presentation: string, claimName: string): s
   }
 
   throw new ClientError("PHONE_NUMBER_UNREADABLE", "The presentation does not disclose a phone number");
+}
+
+/**
+ * Checks that the holder's own presentation carries the nonce the holder expects, the one of its commitment,
+ * encryption key, deployment and request time. A relay that does not follow the protocol could put another
+ * commitment or key in the request it signs, so that the operators' answers go to it; the check stops the
+ * holder from sending such a presentation to any operator. The signatures are not checked here: the
+ * operators verify the presentation.
+ *
+ * @param presentation The presentation JWT the wallet made.
+ * @param nonce The nonce the holder computed.
+ * @throws {ClientError} PRESENTATION_NOT_BOUND if the presentation carries another nonce or cannot be read.
+ */
+export function assertPresentationNonce(presentation: string, nonce: string): void {
+  let presented: unknown;
+
+  try {
+    presented = payloadMember(presentation, "nonce");
+  } catch {
+    presented = undefined;
+  }
+
+  if (presented !== nonce) {
+    throw new ClientError("PRESENTATION_NOT_BOUND", "The presentation is not bound to this holder");
+  }
 }

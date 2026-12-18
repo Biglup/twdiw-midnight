@@ -30,11 +30,13 @@ Version 1: the key is dealt by a trusted dealer, the operator CLI's keygen, whic
 
 ## Getting an attestation
 
-1. The holder's device generates a random `holderSecret` and computes `holderCommitment = persistentHash(domain, holderSecret)`.
-2. The holder scans one QR code. The OID4VP request asks only for the phone number card. Its nonce is `hash(holderCommitment, deploymentId, timestamp)`, so the presentation, which the holder's wallet signs together with the nonce and the audience, is tied to this holder's commitment and a copy is useless to anyone else.
-3. The client sends the same presentation to `t` operators. Each operator checks it with twdiw-verify: issuer signature, accepted issuer, expiry, status list, the holder's signature, the audience and the nonce.
-4. Each operator returns `y_i = k_i * H1(phone number)` with a proof of equal discrete logarithms against `K_i`. The client combines `t` shares with Lagrange coefficients into `k * H1(phone number)` and sets `seed = H2(k * H1(phone number))`. Fewer than `t` operators cannot compute the seed.
-5. Each operator checks the other shares' proofs, signs `m = persistentHash(domain, deploymentId, holderCommitment, seed, expiry, credentialType)` and keeps nothing. The holder stores `seed` and the signatures on the device. Nothing is written on chain at this step.
+1. The holder's device generates a random `holderSecret` and computes `holderCommitment = persistentHash(domain, holderSecret)`. It also generates an ephemeral X25519 key pair for this request. The secret key stays in memory and is never stored, not even with the attestation.
+2. The holder scans one QR code. The OID4VP request asks only for the phone number card. Its nonce is `hash(holderCommitment, encryptionKey, deploymentId, timestamp)`, where `encryptionKey` is the X25519 public key, so the presentation, which the holder's wallet signs together with the nonce and the audience, is tied to this holder's commitment and encryption key.
+3. The client sends the same presentation, with the commitment, the encryption key and the timestamp, to `t` operators. Each operator checks it with twdiw-verify: issuer signature, accepted issuer, expiry, status list, the holder's signature, the audience and the nonce. A request that names another encryption key than the one in the nonce fails the nonce check.
+4. Each operator returns `y_i = k_i * H1(phone number)` with a proof of equal discrete logarithms against `K_i`, encrypted to the encryption key. The client opens the answers, combines `t` shares with Lagrange coefficients into `k * H1(phone number)` and sets `seed = H2(k * H1(phone number))`. Fewer than `t` operators cannot compute the seed.
+5. Each operator checks the other shares' proofs, signs `m = persistentHash(domain, deploymentId, holderCommitment, seed, expiry, credentialType)`, returns the signature, seed and expiry encrypted to the encryption key, and keeps nothing. The holder stores `seed` and the signatures on the device. Nothing is written on chain at this step.
+
+Every answer of steps 4 and 5 is sealed with a fresh ephemeral X25519 key, HKDF-SHA256 and ChaCha20-Poly1305, and authenticated together with the deployment, the operator index, the route, the holder commitment and the timestamp. A copy of the presentation, taken from the network or held by a relay that follows the protocol, still discloses the phone number, but it yields no partial, seed or signature: the operators only answer to the key in the nonce, and only the holder has its secret.
 
 ## Proving to an app
 
@@ -53,10 +55,12 @@ The binding ties a proof to its claimant. It is a 32-byte value the claimant cho
 
 | Threat | Result |
 |---|---|
-| One operator compromised | Cannot create fake holders or extra nullifiers |
+| One operator compromised | Cannot create fake holders or extra nullifiers. Each operator computes the seed in `/v1/sign`, so in version 1 a compromised operator can log (phone number, seed) pairs and link the on-chain nullifiers of the holders it served to their numbers |
 | Fewer than `t` operators colluding | Same as above |
 | `t` or more operators colluding | Can create fake attestations and can recover phone numbers by brute force. Operators must be independent of each other |
 | Operator sees the presentation | Sees the phone number while checking, as any verifier does. Must not store it |
+| Relay that follows the protocol, network observer or anyone holding a copy of the presentation | Sees the phone number. Gets no partial, seed or signature, since the operators encrypt their answers to the holder's key committed in the nonce |
+| Relay that rewrites the nonce | Can obtain the seed for the presentations it handles, since it signs the request the wallet answers. The holder's client detects the foreign nonce and refuses. The relay must be trusted like an operator |
 | Observer of the chain | Sees nullifiers, which cannot be linked to each other, and the bindings, which link the proofs that reuse one. Cannot claim a holder's nullifier, which the ledger maps to the holder's binding |
 | Apps comparing records | Different nullifier per deployment and app context |
 | Holder claims twice | Same number gives the same seed and the same nullifier |
@@ -81,6 +85,7 @@ Version 1: the relay's `client_id` is what is registered as the verifier, and th
 - Check whether FROST threshold Schnorr can produce signatures that `jubjubSchnorrVerify` accepts. If so, the contract can store one group key and check one signature.
 - Confirm that a registered sandbox verifier can set the OID4VP nonce.
 - Measure the circuit with `n` = 7.
+- Oblivious evaluation: let operators evaluate their PRF share on a blinded point and sign without learning the seed, so that no single operator sees both the phone number and the seed.
 - Legal review of Midnight's terms before any public release. Communications and Legal review before any publication.
 
 ## Build order

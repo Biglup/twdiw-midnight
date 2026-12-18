@@ -20,7 +20,7 @@
 
 import { credentialTypeId, type HolderPrivateState, operatorSlots } from "@biglup/twdiw-midnight-contract";
 import { TwdiwMidnightSimulator } from "@biglup/twdiw-midnight-contract/simulator";
-import { GENERATOR, pointToHex } from "@biglup/twdiw-midnight-core";
+import { bytesToHex, GENERATOR, hexToBytes, pointToHex, sealResponse } from "@biglup/twdiw-midnight-core";
 import { createPresentation, type CredentialOptions, issueCredential } from "@biglup/twdiw-midnight-fixtures";
 import type { GeneratedDeployment } from "@biglup/twdiw-midnight-operator";
 import { AUDIENCE, NOW } from "@biglup/twdiw-midnight-operator/testing";
@@ -84,8 +84,73 @@ export interface Tamper {
   readonly url: string;
   /** The route whose answers change, such as /v1/share. */
   readonly path: string;
-  /** Rewrites the parsed JSON answer. */
+  /** Rewrites the parsed JSON answer, opened first when it is sealed. */
   readonly change: (body: Record<string, unknown>) => Record<string, unknown>;
+  /** The key a sealed answer is sealed to again after the change. Defaults to the holder's own key. */
+  readonly recipientKey?: Uint8Array;
+}
+
+/** What the recording fetch needs to open and seal again the answers of /v1/share and /v1/sign. */
+export interface ResponseKeys {
+  /** The holder the answers are sealed to. */
+  readonly holder: Holder;
+  /** The identifier of the deployment the answers are bound to. */
+  readonly deploymentId: Uint8Array;
+}
+
+/**
+ * Rewrites an answer of an operator the way a dishonest operator could: a sealed answer is opened with the
+ * holder's key, changed, and sealed again for the same context, to the holder's key or to another one.
+ *
+ * @param tamper The change.
+ * @param body The parsed answer.
+ * @param request The JSON body of the request.
+ * @param keys The holder and the deployment, needed for a sealed answer.
+ * @returns The changed answer.
+ * @throws {Error} If the answer is sealed and no keys were given.
+ */
+function rewrite(
+  tamper: Tamper,
+  body: Record<string, unknown>,
+  request: Record<string, unknown>,
+  keys: ResponseKeys | undefined
+): Record<string, unknown> {
+  if (typeof body["ciphertext"] !== "string") {
+    return tamper.change(body);
+  }
+
+  if (keys === undefined) {
+    throw new Error("A sealed answer needs the response keys");
+  }
+
+  const route = tamper.path === "/v1/sign" ? "sign" : "share";
+  const ciphertext = body["ciphertext"];
+  const context = {
+    deploymentId: keys.deploymentId,
+    operatorIndex: Number(body["index"]),
+    route,
+    timestamp: BigInt(Number(request["timestamp"]))
+  } as const;
+  const plaintext = keys.holder.openResponse(
+    {
+      ephemeralKey: hexToBytes("Ephemeral key", String(body["ephemeralKey"]), 32),
+      ciphertext: hexToBytes("Ciphertext", ciphertext, ciphertext.length / 2)
+    },
+    context
+  );
+  const changed = tamper.change(JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>);
+  const sealed = sealResponse({
+    ...context,
+    holderCommitment: keys.holder.holderCommitment,
+    recipientKey: tamper.recipientKey ?? keys.holder.encryptionKey,
+    plaintext: new TextEncoder().encode(JSON.stringify(changed))
+  });
+
+  return {
+    index: body["index"],
+    ephemeralKey: bytesToHex(sealed.ephemeralKey),
+    ciphertext: bytesToHex(sealed.ciphertext)
+  };
 }
 
 /** A fetch that records the addresses it was called with and can rewrite answers or fail. */
@@ -103,12 +168,14 @@ export interface RecordingFetch {
  * @param tampers The answers to rewrite.
  * @param unreachable Base addresses that fail as if nothing listened there.
  * @param hanging Full addresses whose calls never answer and fail only when aborted.
+ * @param keys The holder and the deployment, needed to rewrite sealed answers.
  * @returns The fetch and the record of its calls.
  */
 export function recordingFetch(
   tampers: readonly Tamper[] = [],
   unreachable: readonly string[] = [],
-  hanging: readonly string[] = []
+  hanging: readonly string[] = [],
+  keys?: ResponseKeys
 ): RecordingFetch {
   const requested: string[] = [];
   const fetch: Fetch = async (input, init) => {
@@ -135,7 +202,8 @@ export function recordingFetch(
       return response;
     }
 
-    const body = tamper.change((await response.json()) as Record<string, unknown>);
+    const request = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const body = rewrite(tamper, (await response.json()) as Record<string, unknown>, request, keys);
 
     return new Response(JSON.stringify(body), { status: response.status, headers: response.headers });
   };

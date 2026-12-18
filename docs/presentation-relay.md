@@ -21,7 +21,7 @@ sequenceDiagram
     participant R as Relay
     participant W as Wallet app
     participant O as Operators
-    H->>R: POST /v1/sessions {holderCommitment, timestamp}
+    H->>R: POST /v1/sessions {holderCommitment, encryptionKey, timestamp}
     R-->>H: {sessionId, link, requestUri, expiresAt}
     H->>W: QR code or deep link
     W->>R: GET /v1/requests/<state>
@@ -30,22 +30,34 @@ sequenceDiagram
     R-->>W: {"code":0,"message":"success"}
     H->>R: GET /v1/sessions/<sessionId> (polling)
     R-->>H: {status: "received", presentation}
-    H->>O: presentation, holderCommitment, timestamp
+    H->>O: presentation, holderCommitment, encryptionKey, timestamp
+    O-->>H: {index, ephemeralKey, ciphertext} sealed to encryptionKey
 ```
 
-1. The holder app opens a session with its holder commitment and the request time.
-2. The relay computes the presentation nonce from the holder commitment, the deployment identifier and the
-   request time, the same value the operators compute later, and signs a request object that carries it.
+1. The holder app opens a session with its holder commitment, the public key of an X25519 key pair it made for
+   this request, and the request time. The secret key stays in the app's memory.
+2. The relay computes the presentation nonce from the holder commitment, the encryption key, the deployment
+   identifier and the request time, the same value the operators compute later, and signs a request object that
+   carries it.
 3. The wallet opens the link, fetches the request object, shows the holder who asks and for what, and on consent
    posts a presentation whose `nonce` is that value and whose `aud` is the relay's `client_id`.
 4. The holder app polls the relay. The relay returns the presentation once and deletes the session.
-5. The holder app sends the presentation, the holder commitment and the same request time to the operators,
-   which verify it in full.
+5. The holder app sends the presentation, the holder commitment, the encryption key and the same request time to
+   the operators, which verify it in full and encrypt their answers to the encryption key. Only the holder app can
+   open them.
 
 A presentation is signed by the holder's wallet key and carries the nonce, so it only works for the holder
-commitment it was made for. A copy taken from the relay or from the network cannot be used for any other holder
-commitment, but it does disclose the phone number. This is why the relay hands a presentation over once and
-deletes it.
+commitment and encryption key it was made for. A copy held by a relay that follows the protocol, taken from the
+network or held by anyone else does disclose the phone number, but it no longer yields partials, a seed or
+signatures: the operators refuse it with any other key, and their answers to the right key can only be opened with
+the holder's secret key. This is why the relay hands a presentation over once and deletes it.
+
+The relay computes the nonce and signs the request object itself, as the verifier the wallet trusts. A relay that
+does not follow the protocol can put its own holder commitment and encryption key in the nonce; the wallet then signs
+a presentation bound to them, and the relay can obtain partials, the seed and signatures from the operators for the
+presentations it handles. The holder's client checks, before it sends a collected presentation to any operator, that
+its nonce is the one of its own commitment and key, and refuses it with `PRESENTATION_NOT_BOUND` otherwise, so the
+holder notices such a relay. The relay must still be trusted like an operator.
 
 ## What the wallet is asked for
 
@@ -54,7 +66,7 @@ The request asks for one credential of the deployment's credential type and for 
 - `response_type` is `vp_token` and `response_mode` is `direct_post`.
 - `client_id` is the relay's identifier, and also the `iss` and `aud` of the request object.
 - `response_uri` is the relay's response address.
-- `nonce` is the presentation nonce of the holder commitment, deployment and request time.
+- `nonce` is the presentation nonce of the holder commitment, encryption key, deployment and request time.
 - `state` is a random value that identifies the session to the wallet.
 - `presentation_definition` has one input descriptor that requires the credential type in `$.type`, the
   phone number claim in `$.credentialSubject`, and `limit_disclosure` set to `required`.
@@ -78,7 +90,7 @@ sessions rather than evicting the oldest; and it does not answer 411 when `Conte
 
 | Route | Caller | Answer |
 |-------|--------|--------|
-| `POST /v1/sessions` | Holder app | JSON body `{holderCommitment, timestamp}`: the commitment as 64 hexadecimal digits, the time in seconds. Answers `{sessionId, link, requestUri, expiresAt}`. |
+| `POST /v1/sessions` | Holder app | JSON body `{holderCommitment, encryptionKey, timestamp}`: the commitment and the holder's X25519 public key, each as 64 hexadecimal digits, and the time in seconds. Answers `{sessionId, link, requestUri, expiresAt}`. |
 | `GET /v1/sessions/<sessionId>` | Holder app | `{status: "pending", expiresAt}` until the wallet answered, then `{status: "received", presentation}` once. |
 | `GET /v1/requests/<state>` | Wallet | The request object, as `application/oauth-authz-req+jwt`. |
 | `POST /v1/responses` | Wallet | Form with `state`, `vp_token` and `presentation_submission`. Answers `{"code":0,"message":"success"}`. |
@@ -107,8 +119,8 @@ It is only given to the holder app, never put in the link, and differs from the 
   audience, and carries credentials from accepted issuers only. Only such a presentation can fill a session. It
   reads no claim from the credential. The operators do the full verification.
 - The log holds, for each request, a random request identifier, the route pattern such as `/v1/sessions/:id`, the
-  HTTP status and the result code. It never holds a session identifier, a state, a nonce, a holder commitment, a
-  presentation or a phone number.
+  HTTP status and the result code. It never holds a session identifier, a state, a nonce, a holder commitment, an
+  encryption key, a presentation or a phone number.
 
 ## What a deployer configures
 
@@ -224,3 +236,7 @@ const attestation = await requestAttestation({
 between two polls (one second by default) and how long to wait for the wallet (five minutes by default). The
 wait ends with an error when the time runs out, when the relay has forgotten the session, when the signal
 aborts or when the relay cannot be used. It works in browsers and in Node.js.
+
+The holder carries the encryption key pair the nonce commits to, and its secret key lives only in that object. Use
+the same holder object for `startPresentation` and `requestAttestation`: a new holder, or one restored from a kept
+secret, has another key, so the operators would refuse the presentation.

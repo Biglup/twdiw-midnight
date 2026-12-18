@@ -31,7 +31,8 @@ import {
   hexToPoint,
   type PartialEvaluation,
   parseDeployment,
-  pointToHex
+  pointToHex,
+  type SealedResponse
 } from "@biglup/twdiw-midnight-core";
 
 import { OperatorFault } from "./errors.js";
@@ -68,6 +69,8 @@ export interface PresentationBody {
   readonly presentation: string;
   /** The holder commitment as hexadecimal digits. */
   readonly holderCommitment: string;
+  /** The holder's X25519 encryption key as hexadecimal digits. */
+  readonly encryptionKey: string;
   /** The request time in seconds since the Unix epoch. */
   readonly timestamp: number;
 }
@@ -222,7 +225,35 @@ export function parseInfo(answer: unknown): OperatorInfo {
 }
 
 /**
- * Reads the answer of POST /v1/share.
+ * Reads a sealed answer of POST /v1/share or POST /v1/sign, {index, ephemeralKey, ciphertext}, and opens it.
+ *
+ * @param answer The parsed JSON answer.
+ * @param index The index of the operator that was asked.
+ * @param open Decrypts the sealed response with the holder's key, for the expected context.
+ * @returns The parsed JSON of the plaintext.
+ * @throws {OperatorFault} INDEX_MISMATCH if the answer names another operator, INVALID_ANSWER if it is malformed
+ * or does not open.
+ */
+export function openSealedAnswer(
+  answer: unknown,
+  index: number,
+  open: (sealed: SealedResponse) => Uint8Array
+): unknown {
+  const get = members(answer);
+
+  if (positiveInteger(get("index")) !== index) {
+    throw new OperatorFault("INDEX_MISMATCH");
+  }
+
+  const ephemeralKey = decoded(() => hexToBytes("Ephemeral key", text(get("ephemeralKey")), 32));
+  const encoded = text(get("ciphertext"));
+  const ciphertext = decoded(() => hexToBytes("Ciphertext", encoded, encoded.length / 2));
+
+  return decoded(() => JSON.parse(new TextDecoder().decode(open({ ephemeralKey, ciphertext }))) as unknown);
+}
+
+/**
+ * Reads the opened answer of POST /v1/share.
  *
  * @param answer The parsed JSON answer.
  * @returns The decoded partial. Its proof is not checked here.
@@ -240,7 +271,7 @@ export function parseShare(answer: unknown): PartialEvaluation {
 }
 
 /**
- * Reads the answer of POST /v1/sign.
+ * Reads the opened answer of POST /v1/sign.
  *
  * @param answer The parsed JSON answer.
  * @returns The decoded signature, seed and expiry. The signature is not checked here.

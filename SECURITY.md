@@ -51,6 +51,14 @@ These are known and documented, not bugs to report:
   (phone number, seed) pairs and link the on-chain nullifiers of the holders it served to their numbers. The privacy
   of the number rests on the operators forgetting it. A relay that follows the protocol sees presentations, and so
   numbers, but no seeds. Oblivious evaluation is future work.
+- **A maintenance authority remains.** Midnight.js 6 cannot deploy a contract without one, so the contract lists one key
+  at threshold 1. The deploy command drops its copy when it exits, but an app cannot check that on chain, and whoever
+  kept a copy could change the contract's circuits. Deploy from a process you trust.
+- **Apps must pin the contract address.** The nullifier is computed from the deployment identifier, not the contract
+  address, so another contract deployed with the same identifier yields the same nullifiers. Pin the address together
+  with the deployment digest.
+- **Fees may link proofs.** Whether paying Midnight fees links the proofs of one wallet to each other is not checked,
+  and may weaken the unlinkability across apps.
 - **Operators must be independent.** `t` colluding operators can forge attestations and recover phone numbers by brute
   force. The deployment is only as strong as the independence of its operators.
 - **Revocation lags.** An attestation stays valid until its expiry even if the credential is revoked or the card is

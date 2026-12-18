@@ -313,8 +313,9 @@ registered verifier, is outside what this software does. The party that runs the
 it, and keeps the relay key, since the registration stands for that key. How to create the key, set the audience and
 configure the relay is in [presentation-relay.md](presentation-relay.md).
 
-The operator list the holder sees is not part of that registration. Holders trust the deployment because its contract
-lists the operators' signing keys, and a client checks that every operator reports the same deployment.
+The operator list the holder sees is not part of that registration. Holders trust the deployment because the app pins
+its digest, which covers the operators' signing keys, and a client skips every operator that reports another
+deployment.
 
 ## Checking an operator is up
 

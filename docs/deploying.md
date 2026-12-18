@@ -149,7 +149,9 @@ The wallet that pays for the deployment is made from the seed in the variable `T
 digits. On the local network it defaults to the published development seed. On any other network the variable is
 required, and the wallet must hold enough funds for the fees of that network. The seed is a secret: pass it in the
 environment of the command, never on a command line that is recorded. The command keeps the contract's maintenance
-key in memory only and drops it when it exits, so nobody can change the contract's circuits afterwards.
+key in memory only and drops it when it exits, so nobody holds it afterwards. Midnight.js cannot deploy without a
+maintenance authority, so the chain still lists one key as the authority, and that nobody holds the key is a statement
+about the deploy process, not something an app can verify.
 
 After deploying:
 

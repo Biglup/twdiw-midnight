@@ -55,6 +55,12 @@ npm run operator -- start --config /absolute/path/deployment/operator-1.json
 npm run deploy -- --deployment /absolute/path/deployment/deployment.json
 ```
 
+Apps pin the deployment by its digest, which anyone can compute from the public deployment file and which the client requires as `expectedDeployment`:
+
+```sh
+npm run operator -- digest --deployment /absolute/path/deployment/deployment.json
+```
+
 The guides above explain each step. Use absolute paths for files given to npm scripts.
 
 ## Development

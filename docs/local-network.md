@@ -32,7 +32,7 @@ npm run env:down    # stop and remove the services
 
 The services default to the local ones and can be changed with `--network-id`, `--indexer`, `--indexer-ws`, `--node`, `--node-ws` and `--proof-server`. The wallet seed comes from `TWDIW_DEPLOYER_SEED`; on the local network it defaults to the dev preset seed, and on any other network it is required.
 
-The deployer's contract maintenance key is kept in memory only and dropped when the command exits, so nobody can change the deployed contract's circuits afterwards.
+The deployer's contract maintenance key is kept in memory only and dropped when the command exits, so nobody holds it afterwards. The contract still lists that key as its maintenance authority on chain.
 
 ## End to end flow
 

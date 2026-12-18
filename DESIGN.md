@@ -30,6 +30,8 @@ Version 1: the key is dealt by a trusted dealer, the operator CLI's keygen, whic
 
 ## Getting an attestation
 
+Clients do not take the deployment from the operators on trust. An app pins the digest of the public deployment file, which the deployer publishes with the contract address, and a client skips any operator that reports another deployment. The digest covers every operator's signing key and public share, so the client checks answers against the pinned keys and does not need to read the contract for them.
+
 1. The holder's device generates a random `holderSecret` and computes `holderCommitment = persistentHash(domain, holderSecret)`. It also generates an ephemeral X25519 key pair for this request. The secret key stays in memory and is never stored, not even with the attestation.
 2. The holder scans one QR code. The OID4VP request asks only for the phone number card. Its nonce is `hash(holderCommitment, encryptionKey, deploymentId, timestamp)`, where `encryptionKey` is the X25519 public key, so the presentation, which the holder's wallet signs together with the nonce and the audience, is tied to this holder's commitment and encryption key.
 3. The client sends the same presentation, with the commitment, the encryption key and the timestamp, to `t` operators. Each operator checks it with twdiw-verify: issuer signature, accepted issuer, expiry, status list, the holder's signature, the audience and the nonce. A request that names another encryption key than the one in the nonce fails the nonce check.
@@ -73,6 +75,8 @@ The binding ties a proof to its claimant. It is a 32-byte value the claimant cho
 - Requests only the phone number card.
 - No database, no personal data in logs, nothing written to disk.
 - Open source with reproducible builds. Later: run in a TEE with remote attestation.
+- Exits when its runtime traps, so that a supervisor restarts it with a clean runtime. The relay does the same.
+- The relay limits open sessions per client address, expires sessions the wallet never opened sooner and refuses new ones when full.
 - The ministry should not run an operator, since it would learn which holders use Midnight.
 
 Version 1: the relay's `client_id` is what is registered as the verifier, and the key is dealt by a trusted dealer that must discard `k`. Resharing and operator rotation are not supported yet. See [SECURITY.md](SECURITY.md) and [docs/deploying.md](docs/deploying.md).
@@ -86,6 +90,12 @@ Version 1: the relay's `client_id` is what is registered as the verifier, and th
 - Confirm that a registered sandbox verifier can set the OID4VP nonce.
 - Measure the circuit with `n` = 7.
 - Oblivious evaluation: let operators evaluate their PRF share on a blinded point and sign without learning the seed, so that no single operator sees both the phone number and the seed.
+- Publish the group public key `K` and have operators and clients check that the public shares lie on one polynomial with constant term `K`. Without it, a dealer error could give one phone number several seeds, and so several nullifiers.
+- Deploy with no usable maintenance authority, and document how apps check that on chain. Midnight.js 6 `deployContract` has no option to deploy without one: it always registers an authority of one key at threshold 1, sampled when the caller names none. The deploy command keeps that key in memory and drops it on exit, so nobody holds it afterwards, but that is a claim about the deployer's process and not something the chain shows. An app can read the contract's maintenance authority (committee, threshold and counter) from the indexer, but it will still see one key. Making the authority unusable on chain needs a replacement whose committee cannot reach its threshold, which the Midnight.js `replaceAuthority` call, taking a single key, cannot express, so it would need a lower level ledger transaction.
+- Have each operator generate its own signing key, instead of the dealer generating every operator's signing key in keygen.
+- Cache the issuer key sets and status lists in the operator, which downloads them for each request now, so that fewer requests leave the operator and it depends less on the issuer being reachable.
+- The nullifier is computed from the deployment identifier and not from the contract address, so another contract deployed with the same identifier yields the same nullifiers, and a holder can prove once in each. Apps must pin the contract address, together with the deployment digest, and accept proofs from that contract only.
+- Check whether paying Midnight fees links proofs to one wallet. If it does, proofs made by one wallet for different apps can be linked, which weakens the unlinkability across apps that the nullifiers give.
 - Legal review of Midnight's terms before any public release. Communications and Legal review before any publication.
 
 ## Build order

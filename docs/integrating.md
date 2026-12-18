@@ -221,10 +221,12 @@ state.nullifiers.size();
 The state holds the sealed `operatorKeys`, `operatorCount`, `threshold`, `credentialType` and `deploymentId`, and the
 map `nullifiers` from each used nullifier to its binding. `isClaimedBy` tells whether the ledger maps a nullifier to the
 given binding, and `nullifierBinding` returns the recorded binding, or `undefined` for a nullifier that was never used.
-Before trusting a contract address, compare the sealed values with the deployment's published `deployment.json`: the
-operator keys, n, t and the deployment identifier, and that the credential type is the hash of the expected name
-(`credentialTypeId`). Check also that the digest of the file is the published one, so the contract, the file and the
-`expectedDeployment` the client pins are the same deployment.
+Pin the contract address in the app together with the deployment digest, since the nullifier does not include the
+address and another contract deployed from the same deployment file has the same nullifiers. Before trusting a contract
+address, compare the sealed values with the deployment's published `deployment.json`: the operator keys, n, t and the
+deployment identifier, and that the credential type is the hash of the expected name (`credentialTypeId`). Check also
+that the digest of the file is the published one, so the contract, the file and the `expectedDeployment` the client pins
+are the same deployment.
 
 An app that needs to know that a user took part reads their nullifier. Keep in mind what the nullifier is:
 

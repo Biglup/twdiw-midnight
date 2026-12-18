@@ -34,6 +34,7 @@ export {
   type PureCircuits,
   type Witnesses
 } from "./managed/twdiw-midnight/contract/index.js";
+export { isJubjubSubgroupPoint } from "./jubjub.js";
 export { MAX_OPERATORS, witnesses, type HolderPrivateState } from "./witnesses.js";
 
 /** Default granularity, in seconds, of the public time bound of a proof. */

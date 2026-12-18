@@ -20,6 +20,7 @@
 
 import { credentialTypeId, type HolderPrivateState, operatorSlots } from "@biglup/twdiw-midnight-contract";
 import { TwdiwMidnightSimulator } from "@biglup/twdiw-midnight-contract/simulator";
+import { GENERATOR, pointToHex } from "@biglup/twdiw-midnight-core";
 import { createPresentation, type CredentialOptions, issueCredential } from "@biglup/twdiw-midnight-fixtures";
 import type { GeneratedDeployment } from "@biglup/twdiw-midnight-operator";
 import { AUDIENCE, NOW } from "@biglup/twdiw-midnight-operator/testing";
@@ -35,6 +36,12 @@ import {
 
 /** The identifier the simulated contract handle reads its private state from. */
 export const PRIVATE_STATE_ID = "holder";
+
+/** The modulus of the field the Jubjub coordinates live in. */
+const FIELD_MODULUS = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+
+/** The generator plus the point of order two, as hexadecimal: on the curve, but with a small-order component. */
+export const MIXED_POINT_HEX = pointToHex({ x: FIELD_MODULUS - GENERATOR.x, y: FIELD_MODULUS - GENERATOR.y });
 
 /**
  * Makes a presentation of a fixture phone number card bound to a holder's nonce for a deployment.

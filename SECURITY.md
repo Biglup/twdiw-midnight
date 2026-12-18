@@ -29,6 +29,7 @@ The full design is in [DESIGN.md](DESIGN.md). In short:
 | A holder claims twice | The same number gives the same seed and the same nullifier, so the contract refuses it |
 | A holder reissues the card | Same number, same seed. Uniqueness does not depend on the holder key |
 | A credential revoked after attestation | Accepted until the attestation expires |
+| A malformed curve point in a request, answer or deployment file | Refused by a pure integer check before any runtime curve operation sees it, so it cannot crash the runtime |
 
 A copy of a presentation taken from the network is useless to anyone else, because the wallet signs it together with a
 nonce that is bound to one holder commitment. The presentation relay hands a presentation over once and keeps sessions in

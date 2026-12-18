@@ -41,6 +41,7 @@ import {
   parseShare,
   parseSign
 } from "../src/index.js";
+import { MIXED_POINT_HEX } from "./harness.js";
 
 const DEAL = dealPrfKey(2, 2);
 const DEPLOYMENT = deploymentToJson({
@@ -214,6 +215,19 @@ describe("parseInfo", () => {
       expect((await fault(() => parseInfo(answer))).reason).toBe("INVALID_ANSWER");
     }
   });
+
+  it("refuses a deployment whose keys have a small-order component", async () => {
+    const [first, ...others] = DEPLOYMENT.operators;
+
+    for (const changed of [
+      { ...first, signingKey: MIXED_POINT_HEX },
+      { ...first, publicShare: MIXED_POINT_HEX }
+    ]) {
+      const answer = { ...info, deployment: { ...DEPLOYMENT, operators: [changed, ...others] } };
+
+      expect((await fault(() => parseInfo(answer))).reason).toBe("INVALID_ANSWER");
+    }
+  });
 });
 
 describe("parseShare and encodePartial", () => {
@@ -234,6 +248,17 @@ describe("parseShare and encodePartial", () => {
     ]) {
       expect((await fault(() => parseShare(answer))).reason).toBe("INVALID_ANSWER");
     }
+  });
+
+  it("refuses a partial with a small-order component and keeps working afterwards", async () => {
+    const share = DEAL.shares[0] ?? { index: 1, value: 1n };
+    const encoded = encodePartial(evaluatePartial(share, "0900000000"));
+
+    for (let i = 0; i < 100; i++) {
+      expect((await fault(() => parseShare({ ...encoded, partial: MIXED_POINT_HEX }))).reason).toBe("INVALID_ANSWER");
+    }
+
+    expect(parseShare(encoded)).toEqual(evaluatePartial(share, "0900000000"));
   });
 });
 

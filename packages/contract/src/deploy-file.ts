@@ -18,9 +18,10 @@
  * limitations under the License.
  */
 
-import { ecMul, FIELD_MODULUS, type JubjubPoint } from "@midnight-ntwrk/compact-runtime";
+import type { JubjubPoint } from "@midnight-ntwrk/compact-runtime";
 
 import type { ConstructorParameters } from "./deploy.js";
+import { isJubjubSubgroupPoint } from "./jubjub.js";
 import { MAX_OPERATORS } from "./witnesses.js";
 
 /** Hexadecimal digits, two per byte. */
@@ -90,27 +91,6 @@ function littleEndian(bytes: Uint8Array): bigint {
 }
 
 /**
- * Checks whether a value is a point of the Jubjub prime-order subgroup. The runtime rejects off-curve and
- * small-order points when it decodes a point for ecMul.
- *
- * @param point The value to check.
- * @returns True if the point is in the subgroup.
- */
-function isSubgroupPoint(point: JubjubPoint): boolean {
-  if (point.x >= FIELD_MODULUS || point.y >= FIELD_MODULUS) {
-    return false;
-  }
-
-  try {
-    const same = ecMul(point, 1n);
-
-    return same.x === point.x && same.y === point.y;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Decodes an operator signing key: 64 bytes, the x and then the y coordinate, each least significant byte
  * first, which must be a point of the Jubjub prime-order subgroup.
  *
@@ -123,7 +103,7 @@ function signingKey(name: string, value: unknown): JubjubPoint {
   const bytes = hexBytes(name, value, 64);
   const point = { x: littleEndian(bytes.subarray(0, 32)), y: littleEndian(bytes.subarray(32)) };
 
-  if (!isSubgroupPoint(point)) {
+  if (!isJubjubSubgroupPoint(point)) {
     throw new Error(`${name} must be a point of the Jubjub prime-order subgroup`);
   }
 

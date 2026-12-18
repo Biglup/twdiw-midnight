@@ -47,7 +47,14 @@ import {
   proveForApp,
   requestAttestation
 } from "../src/index.js";
-import { presentationFor, PRIVATE_STATE_ID, recordingFetch, simulatedContract, type Tamper } from "./harness.js";
+import {
+  MIXED_POINT_HEX,
+  presentationFor,
+  PRIVATE_STATE_ID,
+  recordingFetch,
+  simulatedContract,
+  type Tamper
+} from "./harness.js";
 
 const generated = testDeployment(3, 2);
 const status = new StatusFixtures();
@@ -291,6 +298,18 @@ describe("requestAttestation", () => {
     const { attestation, reported } = await attestNewHolder([tamper]);
 
     expect(reported).toEqual([{ url: url(1), stage: "share", reason: "INVALID_PROOF" }]);
+    expect(signers(attestation)).toEqual([2, 3]);
+  });
+
+  it("skips an operator whose partial has a small-order component as an invalid answer", async () => {
+    const tamper: Tamper = {
+      url: url(1),
+      path: "/v1/share",
+      change: (body) => ({ ...body, partial: MIXED_POINT_HEX })
+    };
+    const { attestation, reported } = await attestNewHolder([tamper]);
+
+    expect(reported).toEqual([{ url: url(1), stage: "share", reason: "INVALID_ANSWER" }]);
     expect(signers(attestation)).toEqual([2, 3]);
   });
 

@@ -18,7 +18,7 @@
  * limitations under the License.
  */
 
-import type { JubjubPoint } from "@midnight-ntwrk/compact-runtime";
+import { FIELD_MODULUS, type JubjubPoint } from "@midnight-ntwrk/compact-runtime";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,12 +104,22 @@ describe("parseDeploymentFile", () => {
   it("refuses a signing key that is not a subgroup point", () => {
     const file = deploymentFile();
     const operators = file["operators"] as Record<string, unknown>[];
-    const offCurve = [{ ...operators[0], signingKey: pointHex({ x: 1n, y: 1n }) }, ...operators.slice(1)];
+    const key = KEYS[0] ?? { x: 0n, y: 1n };
     const short = [{ ...operators[0], signingKey: "00" }, ...operators.slice(1)];
 
-    expect(() => parseDeploymentFile({ ...file, operators: offCurve })).toThrow(
-      "Operator 1 signing key must be a point of the Jubjub prime-order subgroup"
-    );
+    for (const point of [
+      { x: 1n, y: 1n },
+      { x: 0n, y: 1n },
+      { x: 0n, y: FIELD_MODULUS - 1n },
+      { x: FIELD_MODULUS - key.x, y: FIELD_MODULUS - key.y }
+    ]) {
+      const changed = [{ ...operators[0], signingKey: pointHex(point) }, ...operators.slice(1)];
+
+      expect(() => parseDeploymentFile({ ...file, operators: changed })).toThrow(
+        "Operator 1 signing key must be a point of the Jubjub prime-order subgroup"
+      );
+    }
+
     expect(() => parseDeploymentFile({ ...file, operators: short })).toThrow(
       "Operator 1 signing key must be 64 bytes of hexadecimal digits"
     );

@@ -45,6 +45,7 @@ The deployer's contract maintenance key is kept in memory only and dropped when 
 5. Attach the holder to the contract with `findHolderContract` and prove for the app context `show-2027-03-presale`. The nullifier is recorded.
 6. Prove again with the same attestation for the same app context. The circuit refuses it with "Nullifier already used" before any proof is made.
 7. Prove for another app context. It succeeds with a different nullifier.
+8. Build two claims for a third app context against the same ledger state, before either is submitted, so both carry the same nullifier. Submit the first. The node refuses the second when it enters the mempool, because the contract's nullifier check fails when the node runs it again, and the ledger keeps one nullifier for that app context. This is what stops a client that skips the local check.
 
 ## Circuit size
 

@@ -116,6 +116,7 @@ export const MESSAGES: Readonly<Record<Language, Messages>> = {
       RELAY_FAILED: "無法連上中繼服務，請稍後再試。",
       PRESENTATION_TIMEOUT: "等待逾時，請重新開始驗證。",
       PRESENTATION_EXPIRED: "驗證請求已過期，請重新開始驗證。",
+      PRESENTATION_NOT_BOUND: "錢包的回應不是為此頁面產生的，因此沒有送給驗證者。請重新開始驗證。",
       ATTESTATION_EXPIRED: "核驗憑據已過期，請重新驗證。",
       PROOF_FAILED: "無法完成登記，請稍後再試。",
       UNKNOWN: "發生未預期的錯誤。",
@@ -130,13 +131,18 @@ export const MESSAGES: Readonly<Record<Language, Messages>> = {
       },
       {
         party: "驗證者",
-        learned: "驗證當下會看到出示的內容，事後不保存任何資料；少於門檻數量的驗證者無法算出你的種子。"
+        learned:
+          "驗證當下會看到你的門號，事後不應保存任何資料。第 1 版中每個簽署的驗證者也會算出你的種子，若有所保留，便能將你的一次性代號連結到門號。少於門檻數量的驗證者無法產生核驗憑據。"
       },
       {
         party: "區塊鏈與合約",
-        learned: "只看到每個預售各不相同的一次性代號、預售名稱與粗略的時間界限，看不到門號或你的身分。"
+        learned:
+          "看到每個預售各不相同的一次性代號、預售名稱、粗略的時間界限，以及已連接錢包屏蔽地址的雜湊值，可藉此連結該錢包的各次證明。看不到門號。"
       },
-      { party: "預售主辦方", learned: "只知道有一位通過驗證的持有人登記了一次。" }
+      {
+        party: "預售主辦方",
+        learned: "只知道有一位通過驗證的持有人登記了一次，並只接受證明中綁定的錢包地址所做的登記。"
+      }
     ],
     configurationError: "頁面設定有誤："
   },
@@ -183,6 +189,8 @@ export const MESSAGES: Readonly<Record<Language, Messages>> = {
       RELAY_FAILED: "The relay could not be reached. Try again later.",
       PRESENTATION_TIMEOUT: "Waiting timed out. Start the verification again.",
       PRESENTATION_EXPIRED: "The request expired. Start the verification again.",
+      PRESENTATION_NOT_BOUND:
+        "The wallet's answer was not made for this page, so nothing was sent to the operators. Start again.",
       ATTESTATION_EXPIRED: "The attestation has expired. Verify again.",
       PROOF_FAILED: "The registration could not be completed. Try again later.",
       UNKNOWN: "Something unexpected went wrong.",
@@ -202,14 +210,18 @@ export const MESSAGES: Readonly<Record<Language, Messages>> = {
       {
         party: "Operators",
         learned:
-          "See what you presented while checking it and keep nothing afterwards. Fewer operators than the threshold cannot compute your seed."
+          "See your phone number while checking it and must keep nothing afterwards. In version 1 each operator that signs also computes your seed, so one that kept them could link your one-time codes to the number. Fewer operators than the threshold cannot create an attestation."
       },
       {
         party: "Blockchain and contract",
         learned:
-          "Only a one-time code that differs for every pre-sale, the pre-sale name and a coarse time bound. Never the phone number or who you are."
+          "A one-time code that differs for every pre-sale, the pre-sale name, a coarse time bound and a hash of the connected wallet's shielded address, which links that wallet's proofs. Never the phone number."
       },
-      { party: "Pre-sale organiser", learned: "Only that one verified holder registered once." }
+      {
+        party: "Pre-sale organiser",
+        learned:
+          "Only that one verified holder registered once. It accepts the registration only for the wallet address bound in the proof."
+      }
     ],
     configurationError: "The page is not configured correctly:"
   }

@@ -22,6 +22,7 @@ import { ClientError } from "@biglup/twdiw-midnight-client";
 import { describe, expect, it } from "vitest";
 
 import { classifyError, DemoError, NULLIFIER_USED_MESSAGE } from "../src/errors.js";
+import { LANGUAGES, MESSAGES } from "../src/i18n.js";
 
 /**
  * Makes an error the way a DApp connector wallet throws it: a plain error with a type and a code.
@@ -45,9 +46,17 @@ describe("classifyError", () => {
     "RELAY_FAILED",
     "PRESENTATION_TIMEOUT",
     "PRESENTATION_EXPIRED",
+    "PRESENTATION_NOT_BOUND",
     "ATTESTATION_EXPIRED"
   ] as const)("keeps the client code %s", (code) => {
     expect(classifyError(new ClientError(code, "text"))).toBe(code);
+  });
+
+  it.each(LANGUAGES)("explains a presentation not bound to the holder in its own words in %s", (language) => {
+    const { failures } = MESSAGES[language];
+
+    expect(failures.PRESENTATION_NOT_BOUND).not.toBe("");
+    expect(failures.PRESENTATION_NOT_BOUND).not.toBe(failures.UNKNOWN);
   });
 
   it("does not show codes that need no text of their own", () => {

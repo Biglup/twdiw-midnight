@@ -278,6 +278,7 @@ between two polls (one second by default) and how long to wait for the wallet (f
 wait ends with an error when the time runs out, when the relay has forgotten the session, when the signal
 aborts or when the relay cannot be used. It works in browsers and in Node.js.
 
-The holder carries the encryption key pair the nonce commits to, and its secret key lives only in that object. Use
-the same holder object for `startPresentation` and `requestAttestation`: a new holder, or one restored from a kept
-secret, has another key, so the operators would refuse the presentation.
+The holder carries the encryption key pair the nonce commits to, and its secret key lives only in that object. Use the
+same holder object for `startPresentation` and `requestAttestation`: a new holder, or one restored from a kept secret,
+has another key, so the client refuses the presentation with `PRESENTATION_NOT_BOUND` before it sends the presentation
+to any operator, and the operators would refuse it too.

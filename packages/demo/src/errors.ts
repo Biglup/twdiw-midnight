@@ -38,6 +38,7 @@ export type DemoErrorCode =
   | "RELAY_FAILED"
   | "PRESENTATION_TIMEOUT"
   | "PRESENTATION_EXPIRED"
+  | "PRESENTATION_NOT_BOUND"
   | "ATTESTATION_EXPIRED"
   | "PROOF_FAILED"
   | "UNKNOWN";
@@ -110,6 +111,7 @@ export function classifyError(error: unknown): DemoFailure {
       case "RELAY_FAILED":
       case "PRESENTATION_TIMEOUT":
       case "PRESENTATION_EXPIRED":
+      case "PRESENTATION_NOT_BOUND":
       case "ATTESTATION_EXPIRED":
         return error.code;
       default:

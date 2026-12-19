@@ -18,8 +18,10 @@
  * limitations under the License.
  */
 
-import { hexToBytes } from "@biglup/twdiw-midnight-core";
+import { bytesToHex, deploymentDigest, hexToBytes, parseDeployment } from "@biglup/twdiw-midnight-core";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { CONFIG_PATH_VARIABLE, type Environment, loadOperatorConfig } from "./config.js";
@@ -35,7 +37,13 @@ import {
   writeRelayKey
 } from "./relay-config.js";
 import { startRelayServer } from "./relay-server.js";
-import { type Logger, type RunningServer, startOperatorServer } from "./server.js";
+import {
+  type FatalHandler,
+  type Logger,
+  type RunningServer,
+  type ServerOptions,
+  startOperatorServer
+} from "./server.js";
 
 /** The credential type keygen writes when none is given. */
 export const DEFAULT_CREDENTIAL_TYPE = "MobilePhoneNumberCard";
@@ -49,15 +57,23 @@ export const DEFAULT_LIFETIME_SECONDS = 30 * 86_400;
 /** The port of operator 1 keygen writes when none is given. */
 export const DEFAULT_BASE_PORT = 8081;
 
+/** The exit code of a service that stopped on a fatal error. */
+export const FATAL_EXIT_CODE = 1;
+
+/** How long, in milliseconds, a service that stopped on a fatal error waits for open connections before it exits. */
+export const FATAL_EXIT_GRACE_MS = 1000;
+
 /** How to use the command line. */
 export const USAGE = `Usage:
   twdiw-midnight-operator keygen --n <count> --t <threshold> --out <dir> --issuer <did> [--issuer <did> ...]
       --audience <client id> --status-keys <https url> [--credential-type <name>] [--phone-claim <name>]
       [--lifetime <seconds>] [--clock-skew <seconds>] [--base-port <port>] [--deployment-id <hex>]
+  twdiw-midnight-operator digest --deployment <path>
   twdiw-midnight-operator start [--config <path>]
   twdiw-midnight-operator relay-key --out <path>
   twdiw-midnight-operator relay [--config <path>]
 
+digest prints the digest of a public deployment file, the value clients pin the deployment with.
 start reads the configuration from --config or from the file named by ${CONFIG_PATH_VARIABLE}.
 relay-key writes a new relay signing key and prints its client_id, the audience to give keygen.
 relay reads the relay configuration from --config or from the file named by ${RELAY_CONFIG_PATH_VARIABLE}.`;
@@ -74,6 +90,41 @@ export interface CliContext {
   readonly cwd: string;
   /** Receives the service log. Defaults to JSON lines on standard output. */
   readonly log?: Logger;
+  /** Ends the process with an exit code. Defaults to process.exit. */
+  readonly exit?: (code: number) => void;
+}
+
+/**
+ * Stops a service that can no longer answer: it stops accepting connections, waits up to
+ * {@link FATAL_EXIT_GRACE_MS} for open ones to end, then exits the process with {@link FATAL_EXIT_CODE} so its
+ * supervisor restarts it.
+ *
+ * @param running The service.
+ * @param exit Ends the process.
+ */
+async function stopAndExit(running: RunningServer, exit: (code: number) => void): Promise<void> {
+  await Promise.race([running.close().catch(() => undefined), delay(FATAL_EXIT_GRACE_MS, undefined, { ref: false })]);
+  exit(FATAL_EXIT_CODE);
+}
+
+/**
+ * Starts a service whose fatal handler stops it and exits the process.
+ *
+ * @param context The logger and the exit function.
+ * @param startServer Starts the service with the given options.
+ * @returns The running service.
+ */
+async function serve(
+  context: CliContext,
+  startServer: (options: ServerOptions) => Promise<RunningServer>
+): Promise<RunningServer> {
+  const exit = context.exit ?? ((code: number) => process.exit(code));
+  const onFatal: FatalHandler = () => {
+    void stopAndExit(running, exit);
+  };
+  const running = await startServer({ ...(context.log === undefined ? {} : { log: context.log }), onFatal });
+
+  return running;
 }
 
 /**
@@ -161,6 +212,20 @@ async function keygen(args: readonly string[], context: CliContext): Promise<voi
 }
 
 /**
+ * Runs digest: reads and validates a public deployment file and prints its digest as hexadecimal digits.
+ *
+ * @param args The arguments after the command name.
+ * @param context Where to write.
+ */
+async function digest(args: readonly string[], context: CliContext): Promise<void> {
+  const { values } = parseArgs({ args: [...args], strict: true, options: { deployment: { type: "string" } } });
+  const path = resolve(context.cwd, required(values, "deployment"));
+  const deployment = parseDeployment(JSON.parse(await readFile(path, "utf8")));
+
+  context.stdout(bytesToHex(deploymentDigest(deployment)) + "\n");
+}
+
+/**
  * Runs start: loads and validates the configuration and starts the service.
  *
  * @param args The arguments after the command name.
@@ -177,7 +242,7 @@ async function start(args: readonly string[], context: CliContext): Promise<Runn
 
   const operator = await Operator.create(await loadOperatorConfig(resolve(context.cwd, path), context.env));
 
-  return startOperatorServer(operator, context.log === undefined ? {} : { log: context.log });
+  return serve(context, (options) => startOperatorServer(operator, options));
 }
 
 /**
@@ -212,7 +277,7 @@ async function relay(args: readonly string[], context: CliContext): Promise<Runn
 
   const running = await Relay.create(await loadRelayConfig(resolve(context.cwd, path), context.env));
 
-  return startRelayServer(running, context.log === undefined ? {} : { log: context.log });
+  return serve(context, (options) => startRelayServer(running, options));
 }
 
 /**
@@ -220,7 +285,7 @@ async function relay(args: readonly string[], context: CliContext): Promise<Runn
  *
  * @param argv The arguments, without the program name.
  * @param context Where to write and the environment.
- * @returns The running service for start and relay, undefined for keygen and relay-key.
+ * @returns The running service for start and relay, undefined for keygen, digest and relay-key.
  * @throws {Error} If the command or an option is invalid.
  */
 export async function runCli(argv: readonly string[], context: CliContext): Promise<RunningServer | undefined> {
@@ -229,6 +294,10 @@ export async function runCli(argv: readonly string[], context: CliContext): Prom
   switch (command) {
     case "keygen":
       await keygen(args, context);
+
+      return undefined;
+    case "digest":
+      await digest(args, context);
 
       return undefined;
     case "start":

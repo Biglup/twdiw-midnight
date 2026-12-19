@@ -32,7 +32,7 @@ npm run env:down    # stop and remove the services
 
 The services default to the local ones and can be changed with `--network-id`, `--indexer`, `--indexer-ws`, `--node`, `--node-ws` and `--proof-server`. The wallet seed comes from `TWDIW_DEPLOYER_SEED`; on the local network it defaults to the dev preset seed, and on any other network it is required.
 
-The deployer's contract maintenance key is kept in memory only and dropped when the command exits, so nobody can change the deployed contract's circuits afterwards.
+The deployer's contract maintenance key is kept in memory only and dropped when the command exits, so nobody holds it afterwards. The contract still lists that key as its maintenance authority on chain.
 
 ## End to end flow
 
@@ -42,10 +42,10 @@ The deployer's contract maintenance key is kept in memory only and dropped when 
 2. Start the 3 operators in the test process on free local ports. They check revocation against a status list served from memory.
 3. Deploy the contract from the written `deployment.json` with the deploy command line, then read the ledger back and check n, t, the keys, the credential type and the deployment identifier.
 4. Create a holder, make a fixture presentation bound to its nonce and obtain an attestation from the operators.
-5. Attach the holder to the contract with `findHolderContract` and prove for the app context `show-2027-03-presale`. The nullifier is recorded.
-6. Prove again with the same attestation for the same app context. The circuit refuses it with "Nullifier already used" before any proof is made.
+5. Attach the holder to the contract with `findHolderContract` and prove for the app context `show-2027-03-presale` with the holder's binding. The ledger maps the nullifier to that binding.
+6. Prove again with the same attestation for the same app context under another binding. The circuit refuses it with "Nullifier already used" before any proof is made, and the ledger still maps the nullifier to the holder's binding.
 7. Prove for another app context. It succeeds with a different nullifier.
-8. Build two claims for a third app context against the same ledger state, before either is submitted, so both carry the same nullifier. Submit the first. The node refuses the second when it enters the mempool, because the contract's nullifier check fails when the node runs it again, and the ledger keeps one nullifier for that app context. This is what stops a client that skips the local check.
+8. Build two claims for a third app context against the same ledger state, before either is submitted, so both carry the same nullifier: one under the holder's binding and one under an observer's binding. Submit the first. The node refuses the second when it enters the mempool, because the contract's nullifier check fails when the node runs it again, and the ledger keeps one nullifier for that app context, mapped to the holder's binding. This is what stops a client that skips the local check.
 
 ## Circuit size
 

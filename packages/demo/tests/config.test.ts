@@ -24,12 +24,14 @@ import { DEFAULT_APP_CONTEXT_NAME, DEFAULT_PRIVATE_STATE_ID, parseDemoConfig } f
 
 const ORIGIN = "http://localhost:5173";
 const ADDRESS = "ab".repeat(32);
+const DIGEST = "cd".repeat(32);
 
 /** A complete environment. */
 const VALID = {
   VITE_NETWORK: "preprod",
   VITE_CONTRACT_ADDRESS: ADDRESS,
   VITE_OPERATOR_URLS: "https://one.example/, https://two.example",
+  VITE_DEPLOYMENT_DIGEST: DIGEST,
   VITE_RELAY_URL: "https://relay.example/",
   VITE_ZK_CONFIG_URL: "https://keys.example/presale"
 };
@@ -40,6 +42,7 @@ describe("parseDemoConfig", () => {
       network: "preprod",
       contractAddress: ADDRESS,
       operatorUrls: ["https://one.example", "https://two.example"],
+      deploymentDigest: DIGEST,
       relayUrl: "https://relay.example",
       zkConfigUrl: "https://keys.example/presale",
       appContextName: DEFAULT_APP_CONTEXT_NAME,
@@ -64,13 +67,17 @@ describe("parseDemoConfig", () => {
     expect(config.relayUrl).toBe(`${ORIGIN}/relay`);
   });
 
-  it.each(["VITE_NETWORK", "VITE_CONTRACT_ADDRESS", "VITE_OPERATOR_URLS", "VITE_RELAY_URL", "VITE_ZK_CONFIG_URL"])(
-    "names %s when it is missing",
-    (name) => {
-      expect(() => parseDemoConfig({ ...VALID, [name]: undefined }, ORIGIN)).toThrow(`${name} is required`);
-      expect(() => parseDemoConfig({ ...VALID, [name]: "  " }, ORIGIN)).toThrow(`${name} is required`);
-    }
-  );
+  it.each([
+    "VITE_NETWORK",
+    "VITE_CONTRACT_ADDRESS",
+    "VITE_OPERATOR_URLS",
+    "VITE_DEPLOYMENT_DIGEST",
+    "VITE_RELAY_URL",
+    "VITE_ZK_CONFIG_URL"
+  ])("names %s when it is missing", (name) => {
+    expect(() => parseDemoConfig({ ...VALID, [name]: undefined }, ORIGIN)).toThrow(`${name} is required`);
+    expect(() => parseDemoConfig({ ...VALID, [name]: "  " }, ORIGIN)).toThrow(`${name} is required`);
+  });
 
   it("rejects an unknown network", () => {
     expect(() => parseDemoConfig({ ...VALID, VITE_NETWORK: "devnet" }, ORIGIN)).toThrow("VITE_NETWORK must be one of");
@@ -79,6 +86,23 @@ describe("parseDemoConfig", () => {
   it("rejects a contract address that is not hexadecimal", () => {
     expect(() => parseDemoConfig({ ...VALID, VITE_CONTRACT_ADDRESS: "xyz" }, ORIGIN)).toThrow(
       "VITE_CONTRACT_ADDRESS must be hexadecimal digits"
+    );
+  });
+
+  it("trims the deployment digest and accepts uppercase digits", () => {
+    expect(
+      parseDemoConfig({ ...VALID, VITE_DEPLOYMENT_DIGEST: ` ${DIGEST.toUpperCase()} ` }, ORIGIN).deploymentDigest
+    ).toBe(DIGEST.toUpperCase());
+  });
+
+  it.each([
+    ["31 bytes", DIGEST.slice(2)],
+    ["33 bytes", DIGEST + "cd"],
+    ["a 0x prefix", `0x${DIGEST.slice(2)}`],
+    ["a non-hexadecimal digit", `${DIGEST.slice(1)}g`]
+  ])("rejects a deployment digest with %s", (_, digest) => {
+    expect(() => parseDemoConfig({ ...VALID, VITE_DEPLOYMENT_DIGEST: digest }, ORIGIN)).toThrow(
+      "VITE_DEPLOYMENT_DIGEST must be 64 hexadecimal digits"
     );
   });
 

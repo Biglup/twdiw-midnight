@@ -32,7 +32,9 @@ import {
   credentialTypeId,
   type HolderPrivateState,
   IDENTITY_POINT,
+  isClaimedBy,
   MAX_OPERATORS,
+  nullifierBinding,
   operatorSlots,
   proofTimeBound,
   pureCircuits,
@@ -57,6 +59,8 @@ const UINT64 = new CompactTypeUnsignedInteger(2n ** 64n - 1n, 8);
 const CREDENTIAL_TYPE = credentialTypeId("MobilePhoneNumberCredential");
 const APP_CONTEXT = new TextEncoder().encode("show-2027-03-presale".padEnd(32, "\0"));
 const OTHER_APP_CONTEXT = new TextEncoder().encode("faucet-2027-week-12".padEnd(32, "\0"));
+const BINDING = new Uint8Array(32).fill(7);
+const OTHER_BINDING = new Uint8Array(32).fill(9);
 
 /** A deployment under test with its operator signing keys. */
 interface Fixture {
@@ -278,26 +282,29 @@ describe("prove", () => {
     const data = fixture(5, 3);
     const simulator = await deploySignedBy(data, [0, 2, 4]);
 
-    const { output } = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    const { output } = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
 
     expect(output.nullifier).toEqual(
       pureCircuits.nullifier(data.parameters.deploymentId, data.holder.seed, APP_CONTEXT)
     );
     expect(simulator.getLedger().nullifiers.member(output.nullifier)).toBe(true);
+    expect(output.binding).toEqual(BINDING);
   });
 
   it("succeeds with every operator signing", async () => {
     const data = fixture(MAX_OPERATORS, 4);
     const simulator = await deploySignedBy(data, [0, 1, 2, 3, 4, 5, 6]);
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).resolves.toBeDefined();
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).resolves.toBeDefined();
   });
 
   it("fails with t - 1 valid signatures", async () => {
     const data = fixture(5, 3);
     const simulator = await deploySignedBy(data, [1, 3]);
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
     expect(simulator.getLedger().nullifiers.isEmpty()).toBe(true);
   });
 
@@ -305,7 +312,9 @@ describe("prove", () => {
     const data = fixture(3, 3, 4);
     const simulator = await deploySignedBy(data, [0, 1, 3]);
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
   });
 
   it("does not count a signature under the wrong key", async () => {
@@ -318,7 +327,9 @@ describe("prove", () => {
 
     const simulator = await TwdiwMidnightSimulator.deploy(data.parameters, { ...holder, signatures });
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
   });
 
   it("does not count one operator's signature placed in another operator's slot", async () => {
@@ -327,7 +338,9 @@ describe("prove", () => {
     const signatures = [holder.signatures[0], holder.signatures[0]];
     const simulator = await TwdiwMidnightSimulator.deploy(data.parameters, { ...holder, signatures });
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
   });
 
   it.each([
@@ -338,7 +351,9 @@ describe("prove", () => {
     const data = fixture(3, 2);
     const simulator = await TwdiwMidnightSimulator.deploy(data.parameters, tamper(signedBy(data, [0, 1, 2])));
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
   });
 
   it.each([
@@ -351,21 +366,37 @@ describe("prove", () => {
     const data = fixture(3, 2);
     const simulator = await TwdiwMidnightSimulator.deploy(change(data.parameters), signedBy(data, [0, 1, 2]));
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
+  });
+
+  it("refuses an attestation made for another deployment with the same operators and threshold", async () => {
+    const data = fixture(3, 2);
+    const holder = signedBy(data, [0, 1, 2]);
+    const other = { ...data.parameters, deploymentId: randomBytes32() };
+    const intended = await TwdiwMidnightSimulator.deploy(data.parameters, holder);
+    const replayed = await TwdiwMidnightSimulator.deploy(other, holder);
+
+    await expect(intended.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).resolves.toBeDefined();
+    await expect(replayed.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
+    expect(replayed.getLedger().nullifiers.isEmpty()).toBe(true);
   });
 
   it("accepts a time bound up to the attestation expiry while the block time is before it", async () => {
     const data = fixture(3, 2);
     const simulator = await deploySignedBy(data, [0, 1]);
 
-    await expect(simulator.prove(APP_CONTEXT, EXPIRY, Number(EXPIRY) - 1)).resolves.toBeDefined();
+    await expect(simulator.prove(APP_CONTEXT, BINDING, EXPIRY, Number(EXPIRY) - 1)).resolves.toBeDefined();
   });
 
   it("rejects a time bound after the attestation expiry", async () => {
     const data = fixture(3, 2);
     const simulator = await deploySignedBy(data, [0, 1]);
 
-    await expect(simulator.prove(APP_CONTEXT, EXPIRY + 1n, NOW)).rejects.toThrow(
+    await expect(simulator.prove(APP_CONTEXT, BINDING, EXPIRY + 1n, NOW)).rejects.toThrow(
       "Time bound is after the attestation expiry"
     );
     expect(simulator.getLedger().nullifiers.isEmpty()).toBe(true);
@@ -375,10 +406,12 @@ describe("prove", () => {
     const data = fixture(3, 2);
     const simulator = await deploySignedBy(data, [0, 1]);
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, Number(VALID_UNTIL))).rejects.toThrow(
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, Number(VALID_UNTIL))).rejects.toThrow(
       "Time bound has passed"
     );
-    await expect(simulator.prove(APP_CONTEXT, EXPIRY, Number(EXPIRY))).rejects.toThrow("Time bound has passed");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, EXPIRY, Number(EXPIRY))).rejects.toThrow(
+      "Time bound has passed"
+    );
     expect(simulator.getLedger().nullifiers.isEmpty()).toBe(true);
   });
 
@@ -386,50 +419,86 @@ describe("prove", () => {
     const data = fixture(3, 2);
     const simulator = await deploySignedBy(data, [0, 1]);
 
-    await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Nullifier already used");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow("Nullifier already used");
     expect(simulator.getLedger().nullifiers.size()).toBe(1n);
+  });
+
+  it("records the binding of the proof for its nullifier", async () => {
+    const data = fixture(3, 2);
+    const simulator = await deploySignedBy(data, [0, 1]);
+
+    const { output } = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
+    const state = simulator.getLedger();
+
+    expect(state.nullifiers.lookup(output.nullifier)).toEqual(BINDING);
+    expect(nullifierBinding(state, output.nullifier)).toEqual(BINDING);
+    expect(isClaimedBy(state, output.nullifier, BINDING)).toBe(true);
+    expect(isClaimedBy(state, output.nullifier, OTHER_BINDING)).toBe(false);
+  });
+
+  it("refuses a second proof under another binding and keeps the first binding", async () => {
+    const data = fixture(3, 2);
+    const simulator = await deploySignedBy(data, [0, 1]);
+
+    const { output } = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
+
+    await expect(simulator.prove(APP_CONTEXT, OTHER_BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Nullifier already used"
+    );
+    expect(nullifierBinding(simulator.getLedger(), output.nullifier)).toEqual(BINDING);
+    expect(isClaimedBy(simulator.getLedger(), output.nullifier, OTHER_BINDING)).toBe(false);
+  });
+
+  it("knows no binding for a nullifier that was never used", async () => {
+    const data = fixture(3, 2);
+    const simulator = await deploySignedBy(data, [0, 1]);
+    const unused = pureCircuits.nullifier(data.parameters.deploymentId, data.holder.seed, APP_CONTEXT);
+
+    expect(nullifierBinding(simulator.getLedger(), unused)).toBeUndefined();
+    expect(isClaimedBy(simulator.getLedger(), unused, BINDING)).toBe(false);
   });
 
   it("rejects the same seed under a new holder secret in the same app context", async () => {
     const data = fixture(3, 2);
     const simulator = await deploySignedBy(data, [0, 1]);
 
-    await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
     simulator.privateState = signedBy({ ...data, holder: { ...data.holder, holderSecret: randomBytes32() } }, [1, 2]);
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Nullifier already used");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow("Nullifier already used");
   });
 
   it("accepts the same seed in another app context with a different nullifier", async () => {
     const data = fixture(3, 2);
     const simulator = await deploySignedBy(data, [0, 1]);
 
-    const first = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
-    const second = await simulator.prove(OTHER_APP_CONTEXT, VALID_UNTIL, NOW);
+    const first = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
+    const second = await simulator.prove(OTHER_APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
 
     expect(second.output.nullifier).not.toEqual(first.output.nullifier);
     expect(second.output.appContext).toEqual(OTHER_APP_CONTEXT);
     expect(simulator.getLedger().nullifiers.size()).toBe(2n);
   });
 
-  it("discloses only the nullifier, the app context and the time bound", async () => {
+  it("discloses only the nullifier, the app context, the binding and the time bound", async () => {
     const data = fixture(3, 2);
     const holder = signedBy(data, [0, 2]);
     const simulator = await TwdiwMidnightSimulator.deploy(data.parameters, holder);
     const before = simulator.getLedger();
 
-    const result = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    const result = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
     const after = simulator.getLedger();
     const nullifier = pureCircuits.nullifier(data.parameters.deploymentId, holder.seed, APP_CONTEXT);
     const publicData = publicDataOf(result);
 
-    expect(result.output).toEqual({ nullifier, appContext: APP_CONTEXT });
-    expect([...after.nullifiers]).toEqual([nullifier]);
+    expect(result.output).toEqual({ nullifier, appContext: APP_CONTEXT, binding: BINDING });
+    expect([...after.nullifiers]).toEqual([[nullifier, BINDING]]);
     expect(after.operatorKeys).toEqual(before.operatorKeys);
     expect(after.threshold).toBe(before.threshold);
     expect(publicData).toContain(bytes32(nullifier));
+    expect(publicData).toContain(bytes32(BINDING));
     expect(publicData).toContain(uint64(VALID_UNTIL));
 
     for (const secret of privateValuesOf(data.parameters, holder)) {
@@ -444,12 +513,17 @@ describe("prove", () => {
     const later = NOW + 9 * 24 * 60 * 60;
     const otherBound = proofTimeBound(BigInt(later));
 
-    const first = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
-    const second = await simulator.prove(OTHER_APP_CONTEXT, otherBound, later);
+    const first = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
+    const second = await simulator.prove(OTHER_APP_CONTEXT, OTHER_BINDING, otherBound, later);
     const firstData = publicDataOf(first);
     const secondData = publicDataOf(second);
-    const firstValues = [bytes32(first.output.nullifier), bytes32(APP_CONTEXT), uint64(VALID_UNTIL)];
-    const secondValues = [bytes32(second.output.nullifier), bytes32(OTHER_APP_CONTEXT), uint64(otherBound)];
+    const firstValues = [bytes32(first.output.nullifier), bytes32(APP_CONTEXT), bytes32(BINDING), uint64(VALID_UNTIL)];
+    const secondValues = [
+      bytes32(second.output.nullifier),
+      bytes32(OTHER_APP_CONTEXT),
+      bytes32(OTHER_BINDING),
+      uint64(otherBound)
+    ];
 
     expect(otherBound).not.toBe(VALID_UNTIL);
     expect(first.output.nullifier).not.toEqual(second.output.nullifier);
@@ -493,7 +567,7 @@ describe("pure circuits", () => {
       signatures: [{ announcement, response }]
     });
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).resolves.toBeDefined();
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).resolves.toBeDefined();
   });
 
   it("derives a seed that depends on both point coordinates", () => {

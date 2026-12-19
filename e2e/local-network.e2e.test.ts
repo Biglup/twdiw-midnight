@@ -22,12 +22,19 @@ import {
   type AppProof,
   appContext,
   type Attestation,
+  claimBinding,
   createHolder,
   proveForApp,
   requestAttestation,
   witnessesFor
 } from "@biglup/twdiw-midnight-client";
-import { credentialTypeId, type HolderPrivateState, proofTimeBound } from "@biglup/twdiw-midnight-contract";
+import {
+  credentialTypeId,
+  type HolderPrivateState,
+  isClaimedBy,
+  nullifierBinding,
+  proofTimeBound
+} from "@biglup/twdiw-midnight-contract";
 import {
   type ConnectedWallet,
   connectWallet,
@@ -58,6 +65,7 @@ import {
   generateDeployment,
   type GeneratedDeployment,
   Operator,
+  runCli,
   type RunningServer,
   startOperatorServer,
   type StatusFetcher,
@@ -86,6 +94,12 @@ const OTHER_DROP = "drop-2027-04-limited";
 
 /** The app context a client that skips the local nullifier check claims twice. */
 const FAUCET = "faucet-2027-05-daily";
+
+/** The binding of the holder's claims: the app session the proofs are reported under. */
+const HOLDER_BINDING = claimBinding("session-holder");
+
+/** The binding of an observer that copies the holder's claim under its own session. */
+const OBSERVER_BINDING = claimBinding("session-observer");
 
 /** How the node refuses a transaction whose guaranteed part reads a ledger value other than the one it was built on. */
 const NODE_REFUSAL = "1010: Invalid Transaction: Custom error: 104";
@@ -144,14 +158,20 @@ function timeProofs(providers: TwdiwMidnightProviders, durations: number[]): Twd
  * @param providers The holder's providers, with the attestation stored under the private state identifier.
  * @param contractAddress The address of the contract.
  * @param context The 32-byte app context.
+ * @param binding The 32-byte binding of the claimant.
  * @returns The unproven call transaction and the nullifier it publishes.
  */
-async function buildClaim(providers: TwdiwMidnightProviders, contractAddress: string, context: Uint8Array) {
+async function buildClaim(
+  providers: TwdiwMidnightProviders,
+  contractAddress: string,
+  context: Uint8Array,
+  binding: Uint8Array
+) {
   const call = await createUnprovenCallTx(providers, {
     compiledContract: HolderContract,
     contractAddress,
     circuitId: "prove",
-    args: [context, proofTimeBound(BigInt(Math.floor(Date.now() / 1000)))],
+    args: [context, binding, proofTimeBound(BigInt(Math.floor(Date.now() / 1000)))],
     privateStateId: PRIVATE_STATE_ID
   });
 
@@ -182,6 +202,7 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
   let wallet: ConnectedWallet | undefined;
   let providers: TwdiwMidnightProviders;
   let contractAddress: string;
+  let expectedDeployment = "";
   let attestation: Attestation;
   let contract: HolderContractHandle;
   let presaleProof: AppProof;
@@ -200,6 +221,14 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
       basePort: 0
     });
     await writeDeployment(directory, generated);
+    await runCli(["digest", "--deployment", DEPLOYMENT_FILE], {
+      stdout: (text) => {
+        expectedDeployment += text.trim();
+      },
+      stderr: () => undefined,
+      env: {},
+      cwd: directory
+    });
     servers = await Promise.all(
       generated.configs.map(async (config) =>
         startOperatorServer(await Operator.create(config, { fetchStatus }), { port: 0, log: () => undefined })
@@ -254,6 +283,7 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
 
     attestation = await requestAttestation({
       operators: servers.map((server) => server.url),
+      expectedDeployment,
       holder,
       presentation,
       timestamp
@@ -271,6 +301,7 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
     presaleProof = await proveForApp({
       attestation,
       appContext: appContext(PRESALE),
+      binding: HOLDER_BINDING,
       contract,
       providers,
       privateStateId: PRIVATE_STATE_ID
@@ -280,28 +311,36 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
     const state = await readLedger(providers, contractAddress);
 
     expect(presaleProof.appContext).toEqual(appContext(PRESALE));
+    expect(presaleProof.binding).toEqual(HOLDER_BINDING);
     expect(state.nullifiers.member(presaleProof.nullifier)).toBe(true);
+    expect(nullifierBinding(state, presaleProof.nullifier)).toEqual(HOLDER_BINDING);
+    expect(isClaimedBy(state, presaleProof.nullifier, OBSERVER_BINDING)).toBe(false);
     expect(state.nullifiers.size()).toBe(1n);
   });
 
-  it("refuses a second proof with the same attestation for the pre-sale", async () => {
+  it("refuses a second proof with the same attestation for the pre-sale under another binding", async () => {
     await expect(
       proveForApp({
         attestation,
         appContext: appContext(PRESALE),
+        binding: OBSERVER_BINDING,
         contract,
         providers,
         privateStateId: PRIVATE_STATE_ID
       })
     ).rejects.toThrow("Nullifier already used");
 
-    expect((await readLedger(providers, contractAddress)).nullifiers.size()).toBe(1n);
+    const state = await readLedger(providers, contractAddress);
+
+    expect(state.nullifiers.size()).toBe(1n);
+    expect(isClaimedBy(state, presaleProof.nullifier, HOLDER_BINDING)).toBe(true);
   });
 
   it("proves for another app context with a nullifier that differs", async () => {
     const proof = await proveForApp({
       attestation,
       appContext: appContext(OTHER_DROP),
+      binding: HOLDER_BINDING,
       contract,
       providers,
       privateStateId: PRIVATE_STATE_ID
@@ -309,13 +348,13 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
     const state = await readLedger(providers, contractAddress);
 
     expect(proof.nullifier).not.toEqual(presaleProof.nullifier);
-    expect(state.nullifiers.member(proof.nullifier)).toBe(true);
+    expect(isClaimedBy(state, proof.nullifier, HOLDER_BINDING)).toBe(true);
     expect(state.nullifiers.size()).toBe(2n);
   });
 
   it("refuses on chain a claim whose nullifier was recorded after it was built", async () => {
-    const first = await buildClaim(providers, contractAddress, appContext(FAUCET));
-    const replay = await buildClaim(providers, contractAddress, appContext(FAUCET));
+    const first = await buildClaim(providers, contractAddress, appContext(FAUCET), HOLDER_BINDING);
+    const replay = await buildClaim(providers, contractAddress, appContext(FAUCET), OBSERVER_BINDING);
 
     expect(replay.nullifier).toEqual(first.nullifier);
 
@@ -330,6 +369,9 @@ describe("a 2 of 3 deployment on a local Midnight network", () => {
 
     expect(refusal).toBeInstanceOf(ProviderFailedError);
     expect(causeMessages(refusal).join("\n")).toContain(NODE_REFUSAL);
-    expect((await readLedger(providers, contractAddress)).nullifiers.size()).toBe(3n);
+    const state = await readLedger(providers, contractAddress);
+
+    expect(state.nullifiers.size()).toBe(3n);
+    expect(isClaimedBy(state, first.nullifier, HOLDER_BINDING)).toBe(true);
   });
 });

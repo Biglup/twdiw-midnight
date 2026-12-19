@@ -31,5 +31,6 @@ export * from "./phone.js";
 export * from "./point.js";
 export * from "./prf.js";
 export * from "./scalar.js";
+export * from "./sealing.js";
 export * from "./schnorr.js";
 export * from "./shamir.js";

@@ -18,7 +18,8 @@
  * limitations under the License.
  */
 
-import { ecMul, ecMulGenerator, FIELD_MODULUS, type JubjubPoint } from "@midnight-ntwrk/compact-runtime";
+import { isJubjubSubgroupPoint } from "@biglup/twdiw-midnight-contract";
+import { ecMulGenerator, FIELD_MODULUS, type JubjubPoint } from "@midnight-ntwrk/compact-runtime";
 
 import { bigintToBytesLE, bytesToBigintLE, concatBytes } from "./bytes.js";
 
@@ -37,27 +38,22 @@ export function pointsEqual(a: JubjubPoint, b: JubjubPoint): boolean {
 }
 
 /**
- * Checks whether a value is a point of the Jubjub prime-order subgroup, the only points the circuits accept.
- * Points off the curve or with a small-order component are rejected.
- * This relies on the runtime rejecting off-curve and small-order points when it decodes a point for ecMul.
+ * Checks whether a value is a point of the Jubjub prime-order subgroup other than the identity, the only
+ * points a key, partial evaluation or signature announcement can be. Non-canonical coordinates, points off
+ * the curve, points of small order and points with a small-order component are rejected. The check is pure
+ * integer arithmetic and never calls the runtime, so every point that comes from outside must pass it before
+ * it reaches a runtime curve operation.
  *
  * @param point The value to check.
- * @returns True if the point is in the subgroup.
+ * @returns True if the point is a subgroup point other than the identity.
  */
 export function isSubgroupPoint(point: JubjubPoint): boolean {
-  if (point.x < 0n || point.x >= FIELD_MODULUS || point.y < 0n || point.y >= FIELD_MODULUS) {
-    return false;
-  }
-
-  try {
-    return pointsEqual(ecMul(point, 1n), point);
-  } catch {
-    return false;
-  }
+  return isJubjubSubgroupPoint(point);
 }
 
 /**
- * Checks that a value is a point of the Jubjub prime-order subgroup.
+ * Checks that a value is a point of the Jubjub prime-order subgroup other than the identity, as
+ * {@link isSubgroupPoint} defines it.
  *
  * @param name The name used in the error message.
  * @param point The value to check.
@@ -89,7 +85,8 @@ export function encodePoint(point: JubjubPoint): Uint8Array {
 }
 
 /**
- * Decodes a point encoded by {@link encodePoint} and checks that it is in the prime-order subgroup.
+ * Decodes a point encoded by {@link encodePoint} and checks that it is in the prime-order subgroup and is not the
+ * identity.
  *
  * @param bytes The encoded point.
  * @returns The point.

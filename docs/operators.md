@@ -14,6 +14,10 @@ The deployer gives each operator two things over a private channel:
   private key.
 - `deployment.json`, the public deployment file. It is also inside the operator file. It holds no secret.
 
+Clients trust only operators that report the deployment whose digest the deployer published. To check that the file
+you received is that deployment, compute its digest with `npm run operator -- digest --deployment deployment.json` and
+compare it with the published value.
+
 The operator also needs the build of this repository. The twdiw-verify binding it depends on, `@biglup/twdiw-verify`,
 is installed from npm with the other dependencies:
 
@@ -118,6 +122,12 @@ manager that restarts it. A relative path given by option or environment variabl
 resolved against the folder the command was run from. A process manager that runs the service directly resolves such
 a path against the service's working directory, so give absolute paths in a service definition.
 
+The service exits with code 1 when a request ends with a WebAssembly trap (a `WebAssembly.RuntimeError`). A trap leaves
+the WebAssembly runtime the service computes with corrupted, so every later request would fail. The request that
+trapped is answered with `INTERNAL_ERROR`, the log gets a `fatal` line, the service stops accepting connections and
+exits. It must therefore run under a supervisor that restarts it, such as systemd with `Restart=always` or a container
+restart policy of `always` or `on-failure`. The same holds for the relay.
+
 By default only the local machine can reach it. A deployment on several machines puts a reverse proxy in front, see
 [Running behind TLS](#running-behind-tls). The operator's public address is what the deployer gives to the holder app
 as one of the operator addresses.
@@ -129,13 +139,46 @@ no-store`. Bodies are at most 256 KiB and the presentation at most 64 KiB.
 
 | Route | Answer |
 |-------|--------|
-| `GET /v1/info` | The operator's `index`, `clockSkewSeconds`, `credentialTypeId` and the whole `deployment`. A holder client uses it to check that all operators agree. |
-| `POST /v1/share` | Body `{presentation, holderCommitment, timestamp}`. Verifies the presentation and answers the operator's PRF partial `{index, partial, dleqProof}` for the phone number. |
-| `POST /v1/sign` | Body `{presentation, holderCommitment, timestamp, partials}` with the partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, uses its own evaluation for its own index, and answers `{index, signature, seed, expiry}`. |
+| `GET /v1/info` | The operator's `index`, `clockSkewSeconds`, `credentialTypeId` and the whole `deployment`. A holder client uses it to keep only operators that report the deployment whose digest it pins. |
+| `POST /v1/share` | Body `{presentation, holderCommitment, encryptionKey, timestamp}`. Verifies the presentation and answers the operator's PRF partial `{index, partial, dleqProof}` for the phone number, sealed to `encryptionKey`. |
+| `POST /v1/sign` | Body `{presentation, holderCommitment, encryptionKey, timestamp, partials}` with the opened partials of at least t operators, the receiving operator's own included. Verifies the presentation again, checks every partial, uses its own evaluation for its own index, and answers `{index, signature, seed, expiry}`, sealed to `encryptionKey`. |
 
-`holderCommitment` is 64 hexadecimal digits and `timestamp` is the request time in seconds. The nonce the presentation
-must carry is computed from the commitment, the deployment identifier and the timestamp, and the audience must be the
-deployment's `audience`.
+`holderCommitment` is 64 hexadecimal digits, `encryptionKey` is the holder's X25519 public key as 64 hexadecimal
+digits and `timestamp` is the request time in seconds. The nonce the presentation must carry is
+`base64url(SHA-256(len(tag) || tag || holderCommitment || encryptionKey || deploymentId || timestamp))` with the tag
+`twdiw-midnight:presentation-nonce:v2` and the timestamp as 8 bytes, least significant first, and the audience must be
+the deployment's `audience`. A request whose `encryptionKey` is not the one the nonce commits to is refused as
+`INVALID_PRESENTATION` with the nonce mismatch reason, so a copy of a presentation cannot be sent with another key.
+
+### Sealed answers
+
+A successful `/v1/share` or `/v1/sign` answers `{index, ephemeralKey, ciphertext}`. `index` is the operator's index in
+the clear. `ephemeralKey` (64 hexadecimal digits) and `ciphertext` (hexadecimal digits) hold the JSON of the answer
+described above, encrypted to the holder's `encryptionKey`:
+
+1. The operator makes a fresh X25519 key pair for the answer; its public key is `ephemeralKey`.
+2. `shared = X25519(ephemeral secret, encryptionKey)`. An all-zero result, or an `encryptionKey` of low order, is
+   refused as `INVALID_REQUEST` with reason `encryptionKey`.
+3. `key = HKDF-SHA256(ikm = shared, salt = ephemeralKey || encryptionKey, info = "twdiw-midnight:response:v1")`, 32
+   bytes.
+4. `ciphertext = ChaCha20-Poly1305(key, nonce = 12 zero bytes, aad).encrypt(JSON)`, followed by its 16-byte tag. A
+   zero nonce is safe because every key is used for one answer only.
+
+The associated data binds the answer to its context, with this fixed layout:
+
+| Bytes | Field |
+|-------|-------|
+| 32 | `deploymentId` |
+| 1 | operator index |
+| 1 | length of the route name |
+| 4 or 5 | route name in ASCII, `share` or `sign` |
+| 32 | `holderCommitment` |
+| 8 | `timestamp`, least significant byte first |
+| 32 | `ephemeralKey` |
+| 32 | `encryptionKey` |
+
+The holder opens the answer with its secret key and the context it expects. An answer that does not open, for another
+deployment, operator, route, commitment or time, is treated as an invalid answer and the operator is skipped.
 
 A refusal has the body `{requestId, error, reason}`. `reason` is a fixed name, such as the result code of twdiw-verify,
 and is left out when the code says it all. The codes are:
@@ -167,17 +210,27 @@ and is left out when the code says it all. The codes are:
 | `PARTIAL_INVALID` | 422 | A partial does not decode or its proof does not verify against the operator's public share. |
 | `PARTIALS_BELOW_THRESHOLD` | 422 | Fewer than t distinct partials were sent. |
 | `OWN_PARTIAL_MISSING` | 422 | The receiving operator's own partial is not among them. |
+| `CLIENT_SESSION_LIMIT` | 429 | Relay only: the client address holds as many open sessions as the relay allows one address. |
 | `STATUS_UNAVAILABLE` | 503 | A status list or key set could not be downloaded. The holder can try again later. |
 | `SESSION_LIMIT` | 503 | Relay only: the relay holds as many sessions as it can. |
-| `INTERNAL_ERROR` | 500 | An unexpected failure. Nothing about the request is reported. |
+| `INTERNAL_ERROR` | 500 | An unexpected failure. Nothing about the request is reported. When the failure is a WebAssembly trap, the service exits after answering, see [Running](#running). |
 
 The relay routes and their codes are in [presentation-relay.md](presentation-relay.md).
 
 ## What an operator sees
 
 To verify a presentation the operator reads everything in it, as any verifier does. In particular it sees the holder's
-phone number. For the signature it also learns the holder commitment, the request time and, after combining the
-partials in `/v1/sign`, the holder's seed.
+phone number. For the signature it also learns the holder commitment, the holder's encryption key, the request time
+and, after combining the partials in `/v1/sign`, the holder's seed. Its answers are encrypted to the holder's key, so
+a relay that follows the protocol, an observer of the network and anyone else holding a copy of the presentation see
+the phone number but not the partials, the seed or the signatures. A relay that rewrites the nonce with its own key can
+read the answers for the presentations it handles; the holder's client refuses such a presentation, and the relay must
+be trusted like an operator, see [presentation-relay.md](presentation-relay.md).
+
+In version 1 evaluation is not oblivious: each operator computes the seed itself in `/v1/sign`. One compromised
+operator can therefore log (phone number, seed) pairs for the holders it serves and link their on-chain nullifiers to
+their numbers, without the help of any other operator. Oblivious evaluation, where no single operator sees both, is
+future work.
 
 That is enough to do harm if it is kept. A phone number with the seed lets anyone compute the holder's nullifier for
 every app context and look for it on the chain, which links the holder's activity across apps. A stored phone
@@ -189,7 +242,8 @@ operators being independent of one another.
 An operator must never store:
 
 - the presentation, any part of it, or the phone number;
-- the nonce, the holder commitment or the request time together with anything that identifies the caller;
+- the nonce, the holder commitment, the encryption key or the request time together with anything that identifies the
+  caller;
 - the seed, the partials it receives or the signature it makes.
 
 The service writes nothing to disk and keeps no state between requests other than its configuration. Keep it that
@@ -205,6 +259,7 @@ The service log is one JSON line per event on standard output. A line holds a ti
 - `listening`: the operator `index` and its `url`;
 - `request`: a random `requestId` (also sent back in `x-request-id`), the `route` such as `/v1/share` or `unknown`, the
   HTTP `status` and the result `code`, which is `OK` or one of the error codes above.
+- `fatal`: the `code` `WASM_TRAP`, written once before the service exits on a WebAssembly trap.
 
 It never holds a body, a header, a presentation, a phone number, a commitment, a seed or the caller's address. The
 relay's log is the same with the route pattern, never a session identifier or a state.
@@ -258,8 +313,9 @@ registered verifier, is outside what this software does. The party that runs the
 it, and keeps the relay key, since the registration stands for that key. How to create the key, set the audience and
 configure the relay is in [presentation-relay.md](presentation-relay.md).
 
-The operator list the holder sees is not part of that registration. Holders trust the deployment because its contract
-lists the operators' signing keys, and a client checks that every operator reports the same deployment.
+The operator list the holder sees is not part of that registration. Holders trust the deployment because the app pins
+its digest, which covers the operators' signing keys, and a client skips every operator that reports another
+deployment.
 
 ## Checking an operator is up
 

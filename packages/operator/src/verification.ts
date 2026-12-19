@@ -22,7 +22,7 @@ import { type Deployment, normalizePhoneNumber, presentationNonce } from "@biglu
 import { type Credential, type PresentationResult, verifyPresentation } from "@biglup/twdiw-verify";
 
 import type { OperatorConfig } from "./config.js";
-import { OperatorError } from "./errors.js";
+import { isWasmTrap, OperatorError } from "./errors.js";
 import { checkCredentialStatus, type StatusFetcher } from "./status.js";
 
 /** The longest presentation, in bytes of UTF-8, the operator verifies. */
@@ -34,6 +34,8 @@ export interface PresentationRequest {
   readonly presentation: string;
   /** The 32-byte holder commitment the presentation nonce is bound to. */
   readonly holderCommitment: Uint8Array;
+  /** The holder's 32-byte X25519 public key, bound into the nonce, that the answer is encrypted to. */
+  readonly encryptionKey: Uint8Array;
   /** The time of the request in seconds since the Unix epoch, also bound into the nonce. */
   readonly timestamp: number;
 }
@@ -58,6 +60,7 @@ export function isAcceptedIssuer(credential: Credential, deployment: Deployment)
  * @param now The current time in seconds since the Unix epoch.
  * @returns The verification result.
  * @throws {OperatorError} INVALID_REQUEST if the library refuses the input as malformed.
+ * @throws {Error} A WebAssembly trap, unchanged, so the service treats it as fatal.
  */
 function runVerifier(presentation: string, config: OperatorConfig, nonce: string, now: number): PresentationResult {
   try {
@@ -68,7 +71,11 @@ function runVerifier(presentation: string, config: OperatorConfig, nonce: string
       clockSkew: config.clockSkewSeconds,
       maxInputLength: MAX_PRESENTATION_BYTES
     });
-  } catch {
+  } catch (error) {
+    if (isWasmTrap(error)) {
+      throw error;
+    }
+
     throw new OperatorError("INVALID_REQUEST", "presentation");
   }
 }
@@ -76,11 +83,12 @@ function runVerifier(presentation: string, config: OperatorConfig, nonce: string
 /**
  * Verifies a phone number card presentation for a holder commitment and returns the canonical phone number.
  * The request time must be within the clock skew of the operator's clock, the presentation must verify with
- * the deployment audience and the nonce of (holder commitment, deployment id, request time), it must carry
+ * the deployment audience and the nonce of (holder commitment, encryption key, deployment id, request time), so
+ * a caller that sends another encryption key than the one the wallet signed is refused, it must carry
  * exactly one credential, from an accepted issuer, of the accepted type, disclosing a phone number, and every
  * status entry of that credential must be clear. The phone number is never put in an error.
  *
- * @param request The presentation, the holder commitment and the request time.
+ * @param request The presentation, the holder commitment, the encryption key and the request time.
  * @param config The operator configuration.
  * @param fetcher The status list downloader.
  * @param now The current time in seconds since the Unix epoch.
@@ -99,7 +107,12 @@ export async function verifyPhoneNumberCard(
     throw new OperatorError("STALE_TIMESTAMP");
   }
 
-  const nonce = presentationNonce(request.holderCommitment, deployment.deploymentId, BigInt(request.timestamp));
+  const nonce = presentationNonce(
+    request.holderCommitment,
+    request.encryptionKey,
+    deployment.deploymentId,
+    BigInt(request.timestamp)
+  );
   const result = runVerifier(request.presentation, config, nonce, now);
   const credentials = result.presentation()?.credentials;
 

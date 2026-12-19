@@ -162,11 +162,12 @@ export class TwdiwMidnightSimulator {
    * Calls the prove circuit at a given block time.
    *
    * @param appContext The app context.
+   * @param binding The public binding of the claimant.
    * @param validUntil The public time bound of the proof in seconds since the Unix epoch.
    * @param time The block time in seconds since the Unix epoch.
    * @returns The disclosed output and the proof data of the call.
    */
-  async prove(appContext: Uint8Array, validUntil: bigint, time: number): Promise<ProveResult> {
+  async prove(appContext: Uint8Array, binding: Uint8Array, validUntil: bigint, time: number): Promise<ProveResult> {
     const context = createCircuitContext<HolderPrivateState>({
       circuitId: "prove",
       contractAddress: this.address,
@@ -175,7 +176,12 @@ export class TwdiwMidnightSimulator {
       privateState: this.privateState,
       time
     });
-    const { result, context: after } = await this.contract.impureCircuits.prove(context, appContext, validUntil);
+    const { result, context: after } = await this.contract.impureCircuits.prove(
+      context,
+      appContext,
+      binding,
+      validUntil
+    );
     const proofData = after.callProofDataTrace.at(-1);
 
     if (proofData === undefined) {

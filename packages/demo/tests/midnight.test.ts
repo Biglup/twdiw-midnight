@@ -18,7 +18,7 @@
  * limitations under the License.
  */
 
-import type { KeyValueStorage } from "@biglup/twdiw-midnight-client";
+import { appContext, claimBinding, type KeyValueStorage } from "@biglup/twdiw-midnight-client";
 import type { InitialAPI } from "@midnightntwrk/dapp-connector-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -31,7 +31,8 @@ const mocks = vi.hoisted(() => ({
   loadOrder: [] as string[],
   passwordProviders: [] as (() => string)[],
   levelPrivateStateProvider: vi.fn(),
-  findDeployedContract: vi.fn()
+  findDeployedContract: vi.fn(),
+  proveForApp: vi.fn(() => Promise.resolve({ txId: "tx" }))
 }));
 
 vi.mock("../src/buffer-global.js", () => ({
@@ -58,8 +59,10 @@ vi.mock("@midnightntwrk/midnight-js-dapp-connector-proof-provider", () => ({
 }));
 vi.mock("@biglup/twdiw-midnight-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@biglup/twdiw-midnight-client")>()),
-  proveForApp: () => Promise.resolve({ txId: "tx" })
+  proveForApp: mocks.proveForApp
 }));
+
+const SHIELDED_ADDRESS = "mn_shield-addr_preprod1example";
 
 /** A storage kept in memory. */
 class MemoryStorage implements KeyValueStorage {
@@ -83,6 +86,7 @@ const CONFIG = parseDemoConfig(
     VITE_NETWORK: "preprod",
     VITE_CONTRACT_ADDRESS: "ab".repeat(32),
     VITE_OPERATOR_URLS: "https://one.example",
+    VITE_DEPLOYMENT_DIGEST: "cd".repeat(32),
     VITE_RELAY_URL: "https://relay.example",
     VITE_ZK_CONFIG_URL: "https://keys.example"
   },
@@ -120,7 +124,13 @@ function joiningConnector(): InitialAPI {
     name: "Lace",
     connect: () =>
       Promise.resolve({
-        getConfiguration: () => Promise.resolve({ networkId: "preprod", indexerUri: "", indexerWsUri: "" })
+        getConfiguration: () => Promise.resolve({ networkId: "preprod", indexerUri: "", indexerWsUri: "" }),
+        getShieldedAddresses: () =>
+          Promise.resolve({
+            shieldedAddress: SHIELDED_ADDRESS,
+            shieldedCoinPublicKey: "coin",
+            shieldedEncryptionPublicKey: "encryption"
+          })
       })
   } as unknown as InitialAPI;
 }
@@ -174,6 +184,22 @@ describe("connectWallet", () => {
       await (await connect(CONFIG, new MemoryStorage())).join(fakeAttestation());
 
       expect(mocks.loadOrder).toEqual(["buffer-global", "midnight-js-contracts"]);
+    });
+  });
+
+  describe("joining", () => {
+    beforeEach(prepareJoin);
+
+    it("binds the proof to the wallet's shielded address", async () => {
+      const result = await (await connectWallet(CONFIG, new MemoryStorage())).join(fakeAttestation());
+
+      expect(result).toEqual({ transactionId: "tx" });
+      expect(mocks.proveForApp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appContext: appContext(CONFIG.appContextName),
+          binding: claimBinding(SHIELDED_ADDRESS)
+        })
+      );
     });
   });
 

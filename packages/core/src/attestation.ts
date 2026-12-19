@@ -24,7 +24,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { assertBytes32, bigintToBytesLE, bytesToBase64Url, concatBytes } from "./bytes.js";
 
 /** Domain tag of the OID4VP nonce. */
-export const PRESENTATION_NONCE_TAG = "twdiw-midnight:presentation-nonce:v1";
+export const PRESENTATION_NONCE_TAG = "twdiw-midnight:presentation-nonce:v2";
 
 /** What the operators sign for a holder. */
 export interface AttestationClaims {
@@ -88,24 +88,32 @@ export function nullifier(deploymentId: Uint8Array, seed: Uint8Array, appContext
 }
 
 /**
- * Computes the nonce of the OID4VP request that binds a presentation to a holder commitment, so a copied
- * presentation is useless to anyone else: base64url without padding of SHA-256(len(tag) || tag ||
- * holderCommitment || deploymentId || timestamp), with the tag {@link PRESENTATION_NONCE_TAG} and the
- * timestamp as 8 bytes, least significant byte first. The holder and the operators compute it from the same
- * inputs, so it is deterministic.
+ * Computes the nonce of the OID4VP request that binds a presentation to a holder commitment and to the
+ * holder's encryption key, so a copied presentation yields no operator answer anyone else can read:
+ * base64url without padding of SHA-256(len(tag) || tag || holderCommitment || encryptionKey || deploymentId
+ * || timestamp), with the tag {@link PRESENTATION_NONCE_TAG} and the timestamp as 8 bytes, least
+ * significant byte first. The holder and the operators compute it from the same inputs, so it is
+ * deterministic.
  *
  * @param commitment The 32-byte holder commitment.
+ * @param encryptionKey The holder's 32-byte X25519 public key the operators encrypt their answers to.
  * @param deploymentId The 32-byte deployment identifier.
  * @param timestamp The request time in seconds since the Unix epoch.
  * @returns The nonce text.
  * @throws {Error} If an input has the wrong size.
  */
-export function presentationNonce(commitment: Uint8Array, deploymentId: Uint8Array, timestamp: bigint): string {
+export function presentationNonce(
+  commitment: Uint8Array,
+  encryptionKey: Uint8Array,
+  deploymentId: Uint8Array,
+  timestamp: bigint
+): string {
   const label = new TextEncoder().encode(PRESENTATION_NONCE_TAG);
   const input = concatBytes(
     Uint8Array.of(label.length),
     label,
     assertBytes32("Holder commitment", commitment),
+    assertBytes32("Encryption key", encryptionKey),
     assertBytes32("Deployment id", deploymentId),
     bigintToBytesLE(timestamp, 8)
   );

@@ -25,14 +25,20 @@ import {
   persistentHash,
   type Value
 } from "@midnight-ntwrk/compact-runtime";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
   attestationMessage,
+  DEPLOYMENT_DIGEST_TAG,
+  type Deployment,
+  deploymentDigest,
+  deploymentToJson,
   deriveSeed,
   hashPhoneNumber,
   holderCommitment,
   nullifier,
+  PRESENTATION_NONCE_TAG,
   presentationNonce,
   proveDleq,
   signAttestation,
@@ -61,6 +67,29 @@ function filled(value: number): Uint8Array {
  */
 function hex(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("hex");
+}
+
+/**
+ * Builds a deployment of two operators from fixed keys, so its digest is a known answer.
+ *
+ * @returns The deployment.
+ */
+function fixedDeployment(): Deployment {
+  return {
+    deploymentId: filled(9),
+    threshold: 2,
+    credentialType: "MobilePhoneNumberCard",
+    phoneClaim: "mobile_number",
+    audience: "https://verifier.example/api/oidvp/response",
+    acceptedIssuers: ["did:key:issuer"],
+    statusListKeys: "https://issuer.example/api/keys",
+    lifetimeSeconds: 2_592_000,
+    operators: [1, 2].map((index) => ({
+      index,
+      signingKey: signingPublicKey(BigInt(100 + index)),
+      publicShare: signingPublicKey(BigInt(200 + index))
+    }))
+  };
 }
 
 /**
@@ -150,7 +179,15 @@ describe("known answers", () => {
   });
 
   it("pins presentationNonce", () => {
-    expect(presentationNonce(filled(3), filled(2), EXPIRY)).toBe("Qn0eKELsHIEkNxnpvUvqrPdWpwOOZCTMXg8mXhRBbrY");
+    expect(presentationNonce(filled(3), filled(8), filled(2), EXPIRY)).toBe(
+      "CtxjJZJ1_zdsXXjiKbAy17XoBr-LXsTOh8XWxA99n-M"
+    );
+  });
+
+  it("pins deploymentDigest", () => {
+    expect(hex(deploymentDigest(fixedDeployment()))).toBe(
+      "7c9778d94ddf090ecc5826231b6eb02b27a5203e2a0b793d3c7dd723a369c98a"
+    );
   });
 });
 
@@ -191,5 +228,30 @@ describe("independent encodings", () => {
     ]);
 
     expect(nullifier(filled(2), filled(4), filled(6))).toEqual(expected);
+  });
+
+  it("computes presentationNonce as base64url SHA-256 of the length-prefixed tag, the commitment, the key, the id and the time", () => {
+    const label = Buffer.from("twdiw-midnight:presentation-nonce:v2", "ascii");
+    const time = Buffer.alloc(8);
+
+    time.writeBigUInt64LE(EXPIRY);
+
+    const expected = createHash("sha256")
+      .update(Buffer.concat([Buffer.of(label.length), label, filled(3), filled(8), filled(2), time]))
+      .digest("base64url");
+
+    expect(PRESENTATION_NONCE_TAG).toBe("twdiw-midnight:presentation-nonce:v2");
+    expect(presentationNonce(filled(3), filled(8), filled(2), EXPIRY)).toBe(expected);
+  });
+
+  it("computes deploymentDigest as SHA-256 of the length-prefixed tag and the JSON of the deployment", () => {
+    const label = Buffer.from("twdiw-midnight:deployment:v1", "ascii");
+    const json = Buffer.from(JSON.stringify(deploymentToJson(fixedDeployment())), "utf8");
+    const expected = createHash("sha256")
+      .update(Buffer.concat([Buffer.of(label.length), label, json]))
+      .digest();
+
+    expect(DEPLOYMENT_DIGEST_TAG).toBe("twdiw-midnight:deployment:v1");
+    expect(deploymentDigest(fixedDeployment())).toEqual(new Uint8Array(expected));
   });
 });

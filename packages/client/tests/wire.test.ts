@@ -27,6 +27,7 @@ import {
   evaluatePartial,
   generateSigningKeyPair,
   pointToHex,
+  sealResponse,
   SECONDS_PER_DAY,
   signAttestation
 } from "@biglup/twdiw-midnight-core";
@@ -34,13 +35,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   callOperator,
+  createHolder,
   encodePartial,
   type Fetch,
   OperatorFault,
+  openSealedAnswer,
   parseInfo,
   parseShare,
   parseSign
 } from "../src/index.js";
+import { MIXED_POINT_HEX } from "./harness.js";
 
 const DEAL = dealPrfKey(2, 2);
 const DEPLOYMENT = deploymentToJson({
@@ -214,6 +218,19 @@ describe("parseInfo", () => {
       expect((await fault(() => parseInfo(answer))).reason).toBe("INVALID_ANSWER");
     }
   });
+
+  it("refuses a deployment whose keys have a small-order component", async () => {
+    const [first, ...others] = DEPLOYMENT.operators;
+
+    for (const changed of [
+      { ...first, signingKey: MIXED_POINT_HEX },
+      { ...first, publicShare: MIXED_POINT_HEX }
+    ]) {
+      const answer = { ...info, deployment: { ...DEPLOYMENT, operators: [changed, ...others] } };
+
+      expect((await fault(() => parseInfo(answer))).reason).toBe("INVALID_ANSWER");
+    }
+  });
 });
 
 describe("parseShare and encodePartial", () => {
@@ -234,6 +251,17 @@ describe("parseShare and encodePartial", () => {
     ]) {
       expect((await fault(() => parseShare(answer))).reason).toBe("INVALID_ANSWER");
     }
+  });
+
+  it("refuses a partial with a small-order component and keeps working afterwards", async () => {
+    const share = DEAL.shares[0] ?? { index: 1, value: 1n };
+    const encoded = encodePartial(evaluatePartial(share, "0900000000"));
+
+    for (let i = 0; i < 100; i++) {
+      expect((await fault(() => parseShare({ ...encoded, partial: MIXED_POINT_HEX }))).reason).toBe("INVALID_ANSWER");
+    }
+
+    expect(parseShare(encoded)).toEqual(evaluatePartial(share, "0900000000"));
   });
 });
 
@@ -260,5 +288,64 @@ describe("parseSign", () => {
     ]) {
       expect((await fault(() => parseSign(changed))).reason).toBe("INVALID_ANSWER");
     }
+  });
+});
+
+describe("openSealedAnswer", () => {
+  const holder = createHolder();
+  const context = {
+    deploymentId: new Uint8Array(32).fill(1),
+    operatorIndex: 2,
+    route: "sign",
+    timestamp: 1_800_000_000n
+  } as const;
+  const sealed = sealResponse({
+    ...context,
+    holderCommitment: holder.holderCommitment,
+    recipientKey: holder.encryptionKey,
+    plaintext: new TextEncoder().encode('{"index":2}')
+  });
+  const answer = { index: 2, ephemeralKey: bytesToHex(sealed.ephemeralKey), ciphertext: bytesToHex(sealed.ciphertext) };
+  const open = (value: Parameters<typeof holder.openResponse>[0]) => holder.openResponse(value, context);
+
+  it("opens the answer with the holder's key", () => {
+    expect(openSealedAnswer(answer, 2, open)).toEqual({ index: 2 });
+  });
+
+  it("refuses an answer that names another operator in the clear", async () => {
+    expect((await fault(() => openSealedAnswer(answer, 3, open))).reason).toBe("INDEX_MISMATCH");
+  });
+
+  it("refuses a malformed answer or one that does not open", async () => {
+    const flipped = Uint8Array.from(sealed.ciphertext);
+
+    flipped[0] = (flipped[0] ?? 0) ^ 0x01;
+
+    for (const changed of [
+      null,
+      { ...answer, ephemeralKey: "00" },
+      { ...answer, ciphertext: "abc" },
+      { ...answer, ciphertext: 1 },
+      { ...answer, ciphertext: bytesToHex(flipped) },
+      { ...answer, ephemeralKey: bytesToHex(createHolder().encryptionKey) }
+    ]) {
+      expect((await fault(() => openSealedAnswer(changed, 2, open))).reason).toBe("INVALID_ANSWER");
+    }
+
+    expect(
+      (await fault(() => openSealedAnswer(answer, 2, (value) => createHolder().openResponse(value, context)))).reason
+    ).toBe("INVALID_ANSWER");
+  });
+
+  it("refuses a plaintext that is not JSON", async () => {
+    const text = sealResponse({
+      ...context,
+      holderCommitment: holder.holderCommitment,
+      recipientKey: holder.encryptionKey,
+      plaintext: new TextEncoder().encode("{")
+    });
+    const garbled = { index: 2, ephemeralKey: bytesToHex(text.ephemeralKey), ciphertext: bytesToHex(text.ciphertext) };
+
+    expect((await fault(() => openSealedAnswer(garbled, 2, open))).reason).toBe("INVALID_ANSWER");
   });
 });

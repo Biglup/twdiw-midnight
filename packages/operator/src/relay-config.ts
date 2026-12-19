@@ -40,6 +40,18 @@ export const DEFAULT_SESSION_LIFETIME_SECONDS = 300;
 /** The longest session lifetime, in seconds, the relay accepts. */
 export const MAX_SESSION_LIFETIME_SECONDS = 3600;
 
+/**
+ * How long, in seconds, a session lives before the wallet fetches its request object, when no idle time is
+ * configured. It is shortened to the session lifetime when that is shorter.
+ */
+export const DEFAULT_SESSION_IDLE_SECONDS = 60;
+
+/** How many sessions one client address may hold at once when no limit is configured. */
+export const DEFAULT_MAX_SESSIONS_PER_CLIENT = 8;
+
+/** The most sessions per client address a configuration may allow. */
+export const MAX_SESSIONS_PER_CLIENT = 1024;
+
 /** The verifier name shown in the wallet when none is configured. */
 export const DEFAULT_CLIENT_NAME = "twdiw-midnight";
 
@@ -92,6 +104,15 @@ export interface RelayConfig {
   readonly termsUri: string;
   /** How long, in seconds, a session lives from its creation. */
   readonly sessionLifetimeSeconds: number;
+  /** How long, in seconds, a session lives from its creation while the wallet has not fetched its request object. */
+  readonly sessionIdleSeconds: number;
+  /** How many sessions one client address may hold at once. */
+  readonly maxSessionsPerClient: number;
+  /**
+   * Whether the client address is the last entry of the X-Forwarded-For header rather than the address of the
+   * connection. Only for a relay behind a reverse proxy that sets that header.
+   */
+  readonly trustProxy: boolean;
   /** How many seconds the request time may differ from the clock. */
   readonly clockSkewSeconds: number;
   /** The address to listen on. */
@@ -114,6 +135,15 @@ export interface RelayConfigJson {
   readonly termsUri?: string;
   /** The session lifetime in seconds. Defaults to {@link DEFAULT_SESSION_LIFETIME_SECONDS}. */
   readonly sessionLifetimeSeconds?: number;
+  /**
+   * The lifetime in seconds of a session whose request object was not fetched, at most the session lifetime.
+   * Defaults to {@link DEFAULT_SESSION_IDLE_SECONDS}, or to the session lifetime when that is shorter.
+   */
+  readonly sessionIdleSeconds?: number;
+  /** The most sessions per client address. Defaults to {@link DEFAULT_MAX_SESSIONS_PER_CLIENT}. */
+  readonly maxSessionsPerClient?: number;
+  /** Whether to take the client address from X-Forwarded-For. Defaults to false. */
+  readonly trustProxy?: boolean;
   /** The accepted clock skew in seconds. Defaults to {@link DEFAULT_CLOCK_SKEW_SECONDS}. */
   readonly clockSkewSeconds?: number;
   /** The address to listen on. Defaults to {@link DEFAULT_HOST}. */
@@ -171,6 +201,22 @@ function string(name: string, value: unknown): string {
 function integerInRange(name: string, value: unknown, min: number, max: number): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(`${name} must be an integer from ${String(min)} to ${String(max)}`);
+  }
+
+  return value;
+}
+
+/**
+ * Checks that a value is a boolean.
+ *
+ * @param name The name used in the error message.
+ * @param value The value.
+ * @returns The boolean.
+ * @throws {Error} If the value is not a boolean.
+ */
+function boolean(name: string, value: unknown): boolean {
+  if (typeof value !== "boolean") {
+    throw new Error(`${name} must be true or false`);
   }
 
   return value;
@@ -309,6 +355,12 @@ export function parseRelayConfig(value: unknown, environment: Environment = {}):
   const clientId = clientIdOf(signingKey);
   const portText = environment[RELAY_PORT_VARIABLE];
   const host = string("Host", environment[RELAY_HOST_VARIABLE] ?? get("host") ?? DEFAULT_HOST);
+  const sessionLifetimeSeconds = integerInRange(
+    "Session lifetime seconds",
+    get("sessionLifetimeSeconds") ?? DEFAULT_SESSION_LIFETIME_SECONDS,
+    1,
+    MAX_SESSION_LIFETIME_SECONDS
+  );
 
   if (deployment.audience !== clientId) {
     throw new Error("Deployment audience must be the client_id of the relay signing key");
@@ -324,12 +376,20 @@ export function parseRelayConfig(value: unknown, environment: Environment = {}):
     publicUrl: parsePublicUrl(get("publicUrl")),
     clientName: string("Client name", get("clientName") ?? DEFAULT_CLIENT_NAME),
     termsUri: string("Terms URI", get("termsUri") ?? ""),
-    sessionLifetimeSeconds: integerInRange(
-      "Session lifetime seconds",
-      get("sessionLifetimeSeconds") ?? DEFAULT_SESSION_LIFETIME_SECONDS,
+    sessionLifetimeSeconds,
+    sessionIdleSeconds: integerInRange(
+      "Session idle seconds",
+      get("sessionIdleSeconds") ?? Math.min(DEFAULT_SESSION_IDLE_SECONDS, sessionLifetimeSeconds),
       1,
-      MAX_SESSION_LIFETIME_SECONDS
+      sessionLifetimeSeconds
     ),
+    maxSessionsPerClient: integerInRange(
+      "Max sessions per client",
+      get("maxSessionsPerClient") ?? DEFAULT_MAX_SESSIONS_PER_CLIENT,
+      1,
+      MAX_SESSIONS_PER_CLIENT
+    ),
+    trustProxy: boolean("Trust proxy", get("trustProxy") ?? false),
     clockSkewSeconds: integerInRange(
       "Clock skew seconds",
       get("clockSkewSeconds") ?? DEFAULT_CLOCK_SKEW_SECONDS,

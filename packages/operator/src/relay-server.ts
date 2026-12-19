@@ -20,6 +20,7 @@
 
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { isIPv6 } from "node:net";
 
 import { OperatorError } from "./errors.js";
 import {
@@ -32,6 +33,9 @@ import {
 } from "./relay.js";
 import { parseSessionRequest } from "./requests.js";
 import {
+  type FailureReporter,
+  type FatalHandler,
+  fatalReporter,
   listen,
   type Logger,
   logToStdout,
@@ -39,6 +43,7 @@ import {
   readJsonBody,
   type RunningServer,
   sendJson,
+  type ServerOptions,
   SUCCESS_CODE
 } from "./server.js";
 
@@ -47,6 +52,27 @@ export const SESSIONS_PATH = "/v1/sessions";
 
 /** The form of identifiers taken from a path: base64url text of a sensible length. */
 const PATH_PARAMETER = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** An IPv4 address in dotted form. */
+const DOTTED_IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/** An IPv6 address in brackets, with or without a port, as a forwarded entry may carry it. */
+const BRACKETED_IPV6 = /^\[([^\]]+)\](?::\d+)?$/;
+
+/** An IPv4 address followed by a port, as a forwarded entry may carry it. */
+const IPV4_WITH_PORT = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/;
+
+/** The value of the sixth group of an IPv4 address written as an IPv6 address. */
+const IPV4_MAPPED_GROUP = 0xffff;
+
+/** The number of 16-bit groups of an IPv6 address. */
+const IPV6_GROUPS = 8;
+
+/** The number of 16-bit groups of an IPv6 address that make the /64 prefix a client is counted by. */
+const IPV6_PREFIX_GROUPS = 4;
+
+/** The client address used when the connection no longer has one. */
+const UNKNOWN_CLIENT = "unknown";
 
 /** What a route answers with: JSON, or a request object for the wallet. */
 type RelayAnswer = { readonly json: unknown } | { readonly requestObject: string };
@@ -72,7 +98,12 @@ const ROUTES: readonly RelayRoute[] = [
     path: SESSIONS_PATH,
     hasParameter: false,
     method: "POST",
-    handle: async (relay, request) => ({ json: relay.open(parseSessionRequest(await readJsonBody(request))) })
+    handle: async (relay, request) => ({
+      json: relay.open(
+        parseSessionRequest(await readJsonBody(request)),
+        clientAddress(request, relay.config.trustProxy)
+      )
+    })
   },
   {
     name: SESSIONS_PATH + "/:id",
@@ -100,6 +131,92 @@ const ROUTES: readonly RelayRoute[] = [
     }
   }
 ];
+
+/**
+ * Reads the eight 16-bit groups of an IPv6 address, expanding :: and an IPv4 address written at its end.
+ *
+ * @param address A valid IPv6 address in lower case, without a zone.
+ * @returns The groups.
+ */
+function ipv6Groups(address: string): number[] {
+  const [head = "", tail] = address.split("::");
+  const split = (text: string): number[] =>
+    text.length === 0
+      ? []
+      : text.split(":").flatMap((part) => {
+          if (!DOTTED_IPV4.test(part)) {
+            return [Number.parseInt(part, 16)];
+          }
+
+          const [a = 0, b = 0, c = 0, d = 0] = part.split(".").map(Number);
+
+          return [a * 256 + b, c * 256 + d];
+        });
+  const left = split(head);
+  const right = tail === undefined ? [] : split(tail);
+
+  return [...left, ...Array<number>(IPV6_GROUPS - left.length - right.length).fill(0), ...right];
+}
+
+/**
+ * Turns a client address into the key its sessions are counted by. An IPv4 address stays as it is, an IPv4
+ * address written as an IPv6 address is reduced to the IPv4 address, and any other IPv6 address is reduced to its
+ * /64 prefix, since one subscriber usually holds a whole /64. Text that is not an address is only trimmed and put in
+ * lower case.
+ *
+ * @param address The address.
+ * @returns The key of the client.
+ */
+export function normalizeAddress(address: string): string {
+  const text = address.trim().toLowerCase().replace(/%.*$/, "");
+
+  if (!isIPv6(text)) {
+    return text;
+  }
+
+  const groups = ipv6Groups(text);
+  const [, , , , , marker, high = 0, low = 0] = groups;
+
+  if (groups.slice(0, 5).every((group) => group === 0) && marker === IPV4_MAPPED_GROUP) {
+    return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+  }
+
+  return (
+    groups
+      .slice(0, IPV6_PREFIX_GROUPS)
+      .map((group) => group.toString(16))
+      .join(":") + "::/64"
+  );
+}
+
+/**
+ * Takes the address out of a forwarded entry, dropping the brackets around an IPv6 address and the port a proxy
+ * may add, so that a client is counted the same from every source port.
+ *
+ * @param entry The entry of the X-Forwarded-For header, trimmed.
+ * @returns The address.
+ */
+function forwardedAddress(entry: string): string {
+  return BRACKETED_IPV6.exec(entry)?.[1] ?? IPV4_WITH_PORT.exec(entry)?.[1] ?? entry;
+}
+
+/**
+ * Finds the address of the client that sent a request. It is the address of the connection, or, when the relay
+ * trusts a reverse proxy, the last entry of the X-Forwarded-For header: the address the proxy saw, without brackets
+ * or port. Earlier entries are written by the client and never read. Without the header, the address of the
+ * connection is used.
+ *
+ * @param request The request.
+ * @param trustProxy Whether the relay runs behind a reverse proxy that sets X-Forwarded-For.
+ * @returns The key the client's sessions are counted by, see {@link normalizeAddress}.
+ */
+export function clientAddress(request: IncomingMessage, trustProxy: boolean): string {
+  const forwarded = trustProxy ? request.headers["x-forwarded-for"] : undefined;
+  const last = (Array.isArray(forwarded) ? forwarded.join(",") : (forwarded ?? "")).split(",").at(-1)?.trim() ?? "";
+  const address = last.length > 0 ? forwardedAddress(last) : (request.socket.remoteAddress ?? UNKNOWN_CLIENT);
+
+  return normalizeAddress(address);
+}
 
 /**
  * Finds the route of a path and its parameter.
@@ -143,12 +260,14 @@ function sendRequestObject(response: ServerResponse, requestId: string, requestO
  *
  * @param relay The relay.
  * @param log The logger.
+ * @param report Receives the error a request ended with, after it is answered and logged.
  * @param request The request.
  * @param response The response.
  */
 async function handleRequest(
   relay: Relay,
   log: Logger,
+  report: FailureReporter,
   request: IncomingMessage,
   response: ServerResponse
 ): Promise<void> {
@@ -156,6 +275,7 @@ async function handleRequest(
   const found = findRoute(new URL(request.url ?? "/", "http://localhost").pathname);
   let status = 200;
   let code = SUCCESS_CODE;
+  let failure: unknown;
 
   try {
     if (found === undefined) {
@@ -178,6 +298,8 @@ async function handleRequest(
     const allow: Record<string, string> =
       refusal.code === "METHOD_NOT_ALLOWED" && found !== undefined ? { allow: found.route.method } : {};
 
+    failure = error;
+
     status = refusal.status;
     code = refusal.code;
     sendJson(
@@ -190,21 +312,26 @@ async function handleRequest(
   }
 
   log({ event: "request", requestId, route: found?.route.name ?? "unknown", status, code });
+  report(failure);
 }
 
 /**
  * Creates the HTTP service of a presentation relay. Its routes are POST /v1/sessions and
  * GET /v1/sessions/:id for the holder client, and GET /v1/requests/:state and POST /v1/responses for the
  * wallet. Nothing a request carries is logged: each request is logged with an identifier, its route
- * pattern, its status and its result code only.
+ * pattern, its status and its result code only. A request that ends with a WebAssembly trap is answered with
+ * INTERNAL_ERROR like any unexpected failure, then the trap is logged and the fatal handler is called once.
  *
  * @param relay The relay.
  * @param log Receives the log lines. Defaults to {@link logToStdout}.
+ * @param onFatal Called once on the first WebAssembly trap. When it is not given, the trap is only logged.
  * @returns The server, not yet listening.
  */
-export function createRelayServer(relay: Relay, log: Logger = logToStdout): Server {
+export function createRelayServer(relay: Relay, log: Logger = logToStdout, onFatal?: FatalHandler): Server {
+  const report = fatalReporter(log, onFatal);
+
   return createServer((request, response) => {
-    void handleRequest(relay, log, request, response);
+    void handleRequest(relay, log, report, request, response);
   });
 }
 
@@ -212,16 +339,14 @@ export function createRelayServer(relay: Relay, log: Logger = logToStdout): Serv
  * Starts the HTTP service of a relay on the address and port of its configuration, or on those given.
  *
  * @param relay The relay.
- * @param options The logger and an address and port that replace the configured ones. Port 0 picks a free one.
+ * @param options The logger, the fatal handler and an address and port that replace the configured ones. Port 0
+ * picks a free one.
  * @returns The running service.
  */
-export async function startRelayServer(
-  relay: Relay,
-  options: { readonly log?: Logger; readonly host?: string; readonly port?: number } = {}
-): Promise<RunningServer> {
+export async function startRelayServer(relay: Relay, options: ServerOptions = {}): Promise<RunningServer> {
   const log = options.log ?? logToStdout;
   const running = await listen(
-    createRelayServer(relay, log),
+    createRelayServer(relay, log, options.onFatal),
     options.host ?? relay.config.host,
     options.port ?? relay.config.port
   );

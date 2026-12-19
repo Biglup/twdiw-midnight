@@ -39,13 +39,16 @@ export sealed ledger credentialType: Bytes<32>;
 // another deployment that lists the same operators.
 export sealed ledger deploymentId: Bytes<32>;
 
-// Nullifiers already used. Each one stands for one phone number in one app context.
-export ledger nullifiers: Set<Bytes<32>>;
+// Nullifiers already used, each mapped to the binding of the proof that recorded it. A nullifier stands for
+// one phone number in one app context. An app accepts a reported nullifier only for the binding it expects.
+export ledger nullifiers: Map<Bytes<32>, Bytes<32>>;
 
-// What a successful proof returns: the nullifier and the app context it was computed for.
+// What a successful proof returns: the nullifier, the app context it was computed for and the binding of the
+// claimant.
 export struct ProofOutput {
   nullifier: Bytes<32>;
   appContext: Bytes<32>;
+  binding: Bytes<32>;
 }
 
 // The secret the holder committed to when requesting the attestation.
@@ -178,16 +181,19 @@ circuit signatureWeight(
 }
 
 // Proves that the holder has an attestation signed by at least t listed operators that is still
-// valid, and has not used it in this app context before. Records the nullifier and discloses only
-// the nullifier, the app context and the time bound.
+// valid, and has not used it in this app context before. Records the nullifier with the binding and
+// discloses only the nullifier, the app context, the binding and the time bound.
 //
 // appContext: the app context the nullifier is computed for.
+// binding: a public value chosen by the claimant, for example a hash of the address that receives what
+// the app grants or a session id the app issued. It does not change the nullifier. The ledger keeps it
+// next to the nullifier, so a proof made under one binding cannot be reported under another.
 // validUntil: time, in seconds since the Unix epoch, before which the proof must be included in a
 // block. It must not be later than the attestation expiry, which stays private. The bound is
 // public, so the holder should choose a coarse value near proving time, for example the current
 // time rounded up to the next hour plus one hour. It then reveals only roughly when the proof was
 // made and cannot be used to link proofs made from the same attestation.
-export circuit prove(appContext: Bytes<32>, validUntil: Uint<64>): ProofOutput {
+export circuit prove(appContext: Bytes<32>, binding: Bytes<32>, validUntil: Uint<64>): ProofOutput {
   const commitment = holderCommitment(holderSecret());
   const seed = attestationSeed();
   const expiry = attestationExpiry();
@@ -211,9 +217,10 @@ export circuit prove(appContext: Bytes<32>, validUntil: Uint<64>): ProofOutput {
 
   const context = disclose(appContext);
   const used = disclose(nullifier(deploymentId, seed, context));
+  const claimant = disclose(binding);
 
   assert(!nullifiers.member(used), "Nullifier already used");
-  nullifiers.insert(used);
+  nullifiers.insert(used, claimant);
 
-  return ProofOutput { nullifier: used, appContext: context };
+  return ProofOutput { nullifier: used, appContext: context, binding: claimant };
 }

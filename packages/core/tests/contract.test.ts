@@ -48,6 +48,7 @@ const EXPIRY = BigInt(NOW + 30 * 24 * 60 * 60);
 const VALID_UNTIL = proofTimeBound(BigInt(NOW));
 const APP_CONTEXT = new TextEncoder().encode("show-2027-03-presale".padEnd(32, "\0"));
 const OTHER_APP_CONTEXT = new TextEncoder().encode("faucet-2027-week-12".padEnd(32, "\0"));
+const BINDING = new Uint8Array(32).fill(7);
 
 /** A deployment of n operators that hold both a signing key and a share of the PRF key. */
 interface Deployment {
@@ -136,7 +137,7 @@ describe("core with the contract simulator", () => {
     const setup = deployment(3, 2);
     const holder = attest(setup, generateHolderSecret(), "0900000000", [0, 2]);
     const simulator = await TwdiwMidnightSimulator.deploy(setup.parameters, holder);
-    const { output } = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    const { output } = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
 
     expect(output.nullifier).toEqual(nullifier(setup.parameters.deploymentId, holder.seed, APP_CONTEXT));
     expect(
@@ -156,7 +157,7 @@ describe("core with the contract simulator", () => {
       const holder = attest(setup, generateHolderSecret(), "0900000000", slots);
       const simulator = await TwdiwMidnightSimulator.deploy(setup.parameters, holder);
 
-      await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).resolves.toBeDefined();
+      await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).resolves.toBeDefined();
     }
   });
 
@@ -172,7 +173,7 @@ describe("core with the contract simulator", () => {
         attest(setup, generateHolderSecret(), "0900000000", slots)
       );
 
-      await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).resolves.toBeDefined();
+      await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).resolves.toBeDefined();
     }
   });
 
@@ -184,7 +185,22 @@ describe("core with the contract simulator", () => {
       signatures: holder.signatures.map((signature, slot) => (slot === 1 ? undefined : signature))
     });
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Not enough operator signatures");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
+  });
+
+  it("refuses an attestation made for another deployment with the same operators and threshold", async () => {
+    const setup = deployment(3, 2);
+    const holder = attest(setup, generateHolderSecret(), "0900000000", [0, 1]);
+    const other = { ...setup.parameters, deploymentId: generateHolderSecret() };
+    const intended = await TwdiwMidnightSimulator.deploy(setup.parameters, holder);
+    const replayed = await TwdiwMidnightSimulator.deploy(other, holder);
+
+    await expect(intended.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).resolves.toBeDefined();
+    await expect(replayed.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow(
+      "Not enough operator signatures"
+    );
   });
 
   it("gives one phone number one nullifier per app context whatever operators and holder secret", async () => {
@@ -196,12 +212,12 @@ describe("core with the contract simulator", () => {
 
     const simulator = await TwdiwMidnightSimulator.deploy(setup.parameters, first);
 
-    await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
     simulator.privateState = second;
 
-    await expect(simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW)).rejects.toThrow("Nullifier already used");
+    await expect(simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW)).rejects.toThrow("Nullifier already used");
 
-    const { output } = await simulator.prove(OTHER_APP_CONTEXT, VALID_UNTIL, NOW);
+    const { output } = await simulator.prove(OTHER_APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
 
     expect(output.nullifier).toEqual(nullifier(setup.parameters.deploymentId, second.seed, OTHER_APP_CONTEXT));
   });
@@ -212,10 +228,10 @@ describe("core with the contract simulator", () => {
     const second = attest(setup, generateHolderSecret(), "0900000001", [0, 1]);
     const simulator = await TwdiwMidnightSimulator.deploy(setup.parameters, first);
 
-    await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
     simulator.privateState = second;
 
-    const { output } = await simulator.prove(APP_CONTEXT, VALID_UNTIL, NOW);
+    const { output } = await simulator.prove(APP_CONTEXT, BINDING, VALID_UNTIL, NOW);
 
     expect(output.nullifier).not.toEqual(nullifier(setup.parameters.deploymentId, first.seed, APP_CONTEXT));
   });

@@ -20,6 +20,7 @@
 
 import { CompactTypeBytes, type JubjubPoint, persistentHash } from "@midnight-ntwrk/compact-runtime";
 
+import type { Ledger } from "./managed/twdiw-midnight/contract/index.js";
 import { MAX_OPERATORS } from "./witnesses.js";
 
 export {
@@ -34,6 +35,7 @@ export {
   type PureCircuits,
   type Witnesses
 } from "./managed/twdiw-midnight/contract/index.js";
+export { isJubjubSubgroupPoint } from "./jubjub.js";
 export { MAX_OPERATORS, witnesses, type HolderPrivateState } from "./witnesses.js";
 
 /** Default granularity, in seconds, of the public time bound of a proof. */
@@ -92,4 +94,35 @@ export function proofTimeBound(now: bigint, granularity: bigint = TIME_BOUND_GRA
   }
 
   return ((now + granularity - 1n) / granularity + 1n) * granularity;
+}
+
+/**
+ * Returns the binding the ledger recorded for a nullifier, that is the binding of the proof that used it.
+ *
+ * @param state The ledger of the contract.
+ * @param nullifier The 32-byte nullifier.
+ * @returns The 32-byte binding, or undefined if the nullifier has not been used.
+ */
+export function nullifierBinding(state: Ledger, nullifier: Uint8Array): Uint8Array | undefined {
+  return state.nullifiers.member(nullifier) ? state.nullifiers.lookup(nullifier) : undefined;
+}
+
+/**
+ * Tells whether a reported nullifier was recorded by a proof made under the given binding. An app accepts a
+ * nullifier only if this holds for the binding it expects, such as one derived from the user's address or its
+ * own session id.
+ *
+ * @param state The ledger of the contract.
+ * @param nullifier The 32-byte nullifier.
+ * @param binding The 32-byte binding the app expects.
+ * @returns True if the ledger maps the nullifier to that binding.
+ */
+export function isClaimedBy(state: Ledger, nullifier: Uint8Array, binding: Uint8Array): boolean {
+  const recorded = nullifierBinding(state, nullifier);
+
+  return (
+    recorded !== undefined &&
+    recorded.length === binding.length &&
+    recorded.every((byte, index) => byte === binding[index])
+  );
 }

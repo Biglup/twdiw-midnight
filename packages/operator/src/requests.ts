@@ -40,11 +40,11 @@ export interface SignRequest extends PresentationRequest {
   readonly partials: readonly EncodedPartial[];
 }
 
-/** The answer of POST /v1/share. */
-export type ShareResponse = EncodedPartial;
+/** What POST /v1/share answers once its answer is opened: the operator's partial. */
+export type ShareResult = EncodedPartial;
 
-/** The answer of POST /v1/sign. */
-export interface SignResponse {
+/** What POST /v1/sign answers once its answer is opened. */
+export interface SignResult {
   /** The index of the operator that signed. */
   readonly index: number;
   /** The signature over the attestation message. */
@@ -53,6 +53,19 @@ export interface SignResponse {
   readonly seed: string;
   /** The attestation expiry in seconds since the Unix epoch. */
   readonly expiry: number;
+}
+
+/**
+ * The answer of POST /v1/share and POST /v1/sign: the JSON of the result, encrypted to the holder's encryption
+ * key with sealResponse. Only the operator index is in the clear.
+ */
+export interface SealedAnswer {
+  /** The index of the operator that answered. */
+  readonly index: number;
+  /** The 32-byte ephemeral X25519 public key of the answer as hexadecimal digits. */
+  readonly ephemeralKey: string;
+  /** The ciphertext and its tag as hexadecimal digits. */
+  readonly ciphertext: string;
 }
 
 /**
@@ -93,29 +106,40 @@ function requireString(name: string, value: unknown): string {
 export type SessionRequest = Omit<PresentationRequest, "presentation">;
 
 /**
- * Parses the members the presentation nonce is computed from: a holder commitment as 32 bytes of hexadecimal
- * digits and a request time as a whole number of seconds.
+ * Reads a member of 32 bytes written as hexadecimal digits.
+ *
+ * @param get Reads a member of the body by name.
+ * @param name The member name, used as the reason of the refusal.
+ * @returns The bytes.
+ * @throws {OperatorError} INVALID_REQUEST if the member is missing or malformed.
+ */
+function requireBytes32(get: (key: string) => unknown, name: string): Uint8Array {
+  try {
+    return hexToBytes(name, requireString(name, get(name)), 32);
+  } catch {
+    throw new OperatorError("INVALID_REQUEST", name);
+  }
+}
+
+/**
+ * Parses the members the presentation nonce is computed from: a holder commitment and an X25519 encryption
+ * key, each as 32 bytes of hexadecimal digits, and a request time as a whole number of seconds.
  *
  * @param body The JSON body.
- * @returns The holder commitment and the request time.
+ * @returns The holder commitment, the encryption key and the request time.
  * @throws {OperatorError} INVALID_REQUEST if the body is malformed.
  */
 export function parseSessionRequest(body: unknown): SessionRequest {
   const get = members(body, "body");
   const timestamp = get("timestamp");
-  let holderCommitment: Uint8Array;
-
-  try {
-    holderCommitment = hexToBytes("holderCommitment", requireString("holderCommitment", get("holderCommitment")), 32);
-  } catch {
-    throw new OperatorError("INVALID_REQUEST", "holderCommitment");
-  }
+  const holderCommitment = requireBytes32(get, "holderCommitment");
+  const encryptionKey = requireBytes32(get, "encryptionKey");
 
   if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp < 0) {
     throw new OperatorError("INVALID_REQUEST", "timestamp");
   }
 
-  return { holderCommitment, timestamp };
+  return { holderCommitment, encryptionKey, timestamp };
 }
 
 /**

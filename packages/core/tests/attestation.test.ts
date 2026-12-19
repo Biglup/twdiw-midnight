@@ -25,6 +25,7 @@ import { describe, expect, it } from "vitest";
 import {
   type AttestationClaims,
   attestationMessage,
+  generateEncryptionKeyPair,
   generateHolderSecret,
   holderCommitment,
   nullifier,
@@ -109,40 +110,57 @@ describe("nullifier", () => {
 });
 
 describe("presentationNonce", () => {
-  it("is the base64url SHA-256 of the tag, the commitment, the deployment id and the timestamp", () => {
+  const KEY = generateEncryptionKeyPair().publicKey;
+
+  it("is the base64url SHA-256 of the tag, the commitment, the encryption key, the deployment id and the timestamp", () => {
     const label = Buffer.from(PRESENTATION_NONCE_TAG, "utf8");
     const timestamp = Buffer.alloc(8);
 
     timestamp.writeBigUInt64LE(1_800_000_000n);
 
     const expected = createHash("sha256")
-      .update(Buffer.concat([Buffer.of(label.length), label, CLAIMS.holderCommitment, CLAIMS.deploymentId, timestamp]))
+      .update(
+        Buffer.concat([Buffer.of(label.length), label, CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, timestamp])
+      )
       .digest("base64url");
 
-    expect(presentationNonce(CLAIMS.holderCommitment, CLAIMS.deploymentId, 1_800_000_000n)).toBe(expected);
+    expect(presentationNonce(CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, 1_800_000_000n)).toBe(expected);
   });
 
   it("is deterministic and changes with every input", () => {
-    const nonce = presentationNonce(CLAIMS.holderCommitment, CLAIMS.deploymentId, 1_800_000_000n);
+    const nonce = presentationNonce(CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, 1_800_000_000n);
 
-    expect(presentationNonce(CLAIMS.holderCommitment, CLAIMS.deploymentId, 1_800_000_000n)).toBe(nonce);
-    expect(presentationNonce(generateHolderSecret(), CLAIMS.deploymentId, 1_800_000_000n)).not.toBe(nonce);
-    expect(presentationNonce(CLAIMS.holderCommitment, generateHolderSecret(), 1_800_000_000n)).not.toBe(nonce);
-    expect(presentationNonce(CLAIMS.holderCommitment, CLAIMS.deploymentId, 1_800_000_001n)).not.toBe(nonce);
+    expect(presentationNonce(CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, 1_800_000_000n)).toBe(nonce);
+    expect(presentationNonce(generateHolderSecret(), KEY, CLAIMS.deploymentId, 1_800_000_000n)).not.toBe(nonce);
+    expect(
+      presentationNonce(
+        CLAIMS.holderCommitment,
+        generateEncryptionKeyPair().publicKey,
+        CLAIMS.deploymentId,
+        1_800_000_000n
+      )
+    ).not.toBe(nonce);
+    expect(presentationNonce(CLAIMS.holderCommitment, KEY, generateHolderSecret(), 1_800_000_000n)).not.toBe(nonce);
+    expect(presentationNonce(CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, 1_800_000_001n)).not.toBe(nonce);
   });
 
   it("uses the URL alphabet without padding", () => {
-    expect(presentationNonce(CLAIMS.holderCommitment, CLAIMS.deploymentId, 0n)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(presentationNonce(CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, 0n)).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 
   it("rejects inputs of the wrong size", () => {
-    expect(() => presentationNonce(new Uint8Array(31), CLAIMS.deploymentId, 0n)).toThrow(
+    expect(() => presentationNonce(new Uint8Array(31), KEY, CLAIMS.deploymentId, 0n)).toThrow(
       "Holder commitment must be 32 bytes, got 31"
     );
-    expect(() => presentationNonce(CLAIMS.holderCommitment, new Uint8Array(33), 0n)).toThrow(
+    expect(() => presentationNonce(CLAIMS.holderCommitment, new Uint8Array(16), CLAIMS.deploymentId, 0n)).toThrow(
+      "Encryption key must be 32 bytes, got 16"
+    );
+    expect(() => presentationNonce(CLAIMS.holderCommitment, KEY, new Uint8Array(33), 0n)).toThrow(
       "Deployment id must be 32 bytes, got 33"
     );
-    expect(() => presentationNonce(CLAIMS.holderCommitment, CLAIMS.deploymentId, -1n)).toThrow("does not fit");
-    expect(() => presentationNonce(CLAIMS.holderCommitment, CLAIMS.deploymentId, 1n << 64n)).toThrow("does not fit");
+    expect(() => presentationNonce(CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, -1n)).toThrow("does not fit");
+    expect(() => presentationNonce(CLAIMS.holderCommitment, KEY, CLAIMS.deploymentId, 1n << 64n)).toThrow(
+      "does not fit"
+    );
   });
 });

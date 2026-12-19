@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { OperatorError } from "./errors.js";
+import { isWasmTrap, OperatorError } from "./errors.js";
 import type { Operator } from "./operator.js";
 import { parseShareRequest, parseSignRequest } from "./requests.js";
 
@@ -40,6 +40,9 @@ const refusedRequests = new WeakSet<IncomingMessage>();
 
 /** The result code logged and returned for a request that succeeded. */
 export const SUCCESS_CODE = "OK";
+
+/** The code logged when a WebAssembly trap leaves the service unable to answer. */
+export const WASM_TRAP_CODE = "WASM_TRAP";
 
 /** One line of the service log. It holds fixed names and numbers only, never anything a request carried. */
 export type LogEntry =
@@ -70,10 +73,22 @@ export type LogEntry =
       readonly clientId: string;
       /** The address the relay listens on. */
       readonly url: string;
+    }
+  | {
+      /** A failure left the service unable to answer and it must be restarted. */
+      readonly event: "fatal";
+      /** Why, as a fixed name. */
+      readonly code: typeof WASM_TRAP_CODE;
     };
 
 /** Receives the log lines of the service. */
 export type Logger = (entry: LogEntry) => void;
+
+/** Called once when a failure leaves the service unable to answer, so the service can be stopped and restarted. */
+export type FatalHandler = () => void;
+
+/** Receives the error a request ended with, refusals included, after the answer was sent and logged. */
+export type FailureReporter = (error: unknown) => void;
 
 /** A running service. */
 export interface RunningServer {
@@ -83,6 +98,18 @@ export interface RunningServer {
   readonly server: Server;
   /** Stops accepting connections and waits for open ones to end. */
   readonly close: () => Promise<void>;
+}
+
+/** How a service is started. */
+export interface ServerOptions {
+  /** Receives the log lines. Defaults to JSON lines on standard output. */
+  readonly log?: Logger;
+  /** Called once on the first WebAssembly trap. When it is not given, the trap is only logged. */
+  readonly onFatal?: FatalHandler;
+  /** The address to listen on, in place of the configured one. */
+  readonly host?: string;
+  /** The port to listen on, in place of the configured one. Port 0 picks a free one. */
+  readonly port?: number;
 }
 
 /** A route of the service. */
@@ -99,6 +126,29 @@ const ROUTES: Readonly<Record<string, Route>> = {
   "/v1/share": { method: "POST", handle: (operator, body) => operator.share(parseShareRequest(body)) },
   "/v1/sign": { method: "POST", handle: (operator, body) => operator.sign(parseSignRequest(body)) }
 };
+
+/**
+ * Creates the function a service gives the errors its requests end with. The first WebAssembly trap is logged with a
+ * fixed code and nothing about the request, then the fatal handler is called. Later traps and other errors are
+ * ignored, since the request log already holds their result code.
+ *
+ * @param log The logger.
+ * @param onFatal The fatal handler, or undefined to log only.
+ * @returns The reporter.
+ */
+export function fatalReporter(log: Logger, onFatal: FatalHandler | undefined): FailureReporter {
+  let reported = false;
+
+  return (error) => {
+    if (reported || !isWasmTrap(error)) {
+      return;
+    }
+
+    reported = true;
+    log({ event: "fatal", code: WASM_TRAP_CODE });
+    onFatal?.();
+  };
+}
 
 /**
  * Writes a log line as one line of JSON on standard output.
@@ -244,12 +294,14 @@ export function sendJson(
  *
  * @param operator The operator.
  * @param log The logger.
+ * @param report Receives the error a request ended with, after it is answered and logged.
  * @param request The request.
  * @param response The response.
  */
 async function handleRequest(
   operator: Operator,
   log: Logger,
+  report: FailureReporter,
   request: IncomingMessage,
   response: ServerResponse
 ): Promise<void> {
@@ -259,6 +311,7 @@ async function handleRequest(
   const routeName = route === undefined ? "unknown" : path;
   let status = 200;
   let code = SUCCESS_CODE;
+  let failure: unknown;
 
   try {
     if (route === undefined) {
@@ -277,6 +330,8 @@ async function handleRequest(
     const allow: Record<string, string> =
       refusal.code === "METHOD_NOT_ALLOWED" && route !== undefined ? { allow: route.method } : {};
 
+    failure = error;
+
     status = refusal.status;
     code = refusal.code;
     sendJson(
@@ -289,20 +344,25 @@ async function handleRequest(
   }
 
   log({ event: "request", requestId, route: routeName, status, code });
+  report(failure);
 }
 
 /**
  * Creates the HTTP service of an operator. Its routes are GET /v1/info, POST /v1/share and POST /v1/sign.
  * Nothing a request carries is logged or written anywhere: each request is logged with an identifier, its
- * route, its status and its result code only.
+ * route, its status and its result code only. A request that ends with a WebAssembly trap is answered with
+ * INTERNAL_ERROR like any unexpected failure, then the trap is logged and the fatal handler is called once.
  *
  * @param operator The operator.
  * @param log Receives the log lines. Defaults to {@link logToStdout}.
+ * @param onFatal Called once on the first WebAssembly trap. When it is not given, the trap is only logged.
  * @returns The server, not yet listening.
  */
-export function createOperatorServer(operator: Operator, log: Logger = logToStdout): Server {
+export function createOperatorServer(operator: Operator, log: Logger = logToStdout, onFatal?: FatalHandler): Server {
+  const report = fatalReporter(log, onFatal);
+
   return createServer((request, response) => {
-    void handleRequest(operator, log, request, response);
+    void handleRequest(operator, log, report, request, response);
   });
 }
 
@@ -346,16 +406,14 @@ export async function listen(server: Server, host: string, port: number): Promis
  * Starts the HTTP service of an operator on the address and port of its configuration, or on those given.
  *
  * @param operator The operator.
- * @param options The logger and an address and port that replace the configured ones. Port 0 picks a free one.
+ * @param options The logger, the fatal handler and an address and port that replace the configured ones. Port 0
+ * picks a free one.
  * @returns The running service.
  */
-export async function startOperatorServer(
-  operator: Operator,
-  options: { readonly log?: Logger; readonly host?: string; readonly port?: number } = {}
-): Promise<RunningServer> {
+export async function startOperatorServer(operator: Operator, options: ServerOptions = {}): Promise<RunningServer> {
   const log = options.log ?? logToStdout;
   const running = await listen(
-    createOperatorServer(operator, log),
+    createOperatorServer(operator, log, options.onFatal),
     options.host ?? operator.config.host,
     options.port ?? operator.config.port
   );

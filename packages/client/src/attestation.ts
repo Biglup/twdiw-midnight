@@ -25,21 +25,23 @@ import {
   bytesToHex,
   combinePartials,
   type Deployment,
-  deploymentToJson,
+  deploymentDigest,
   deriveSeed,
   hexToBytes,
   type PartialEvaluation,
+  type ResponseRoute,
   verifyAttestationSignature,
   verifyPartial
 } from "@biglup/twdiw-midnight-core";
 
 import { ClientError, OperatorFault, type OperatorFailure, type OperatorStage } from "./errors.js";
 import type { Holder } from "./holder.js";
-import { presentedPhoneNumber } from "./presentation.js";
+import { assertPresentationNonce, presentedPhoneNumber } from "./presentation.js";
 import {
   callOperator,
   encodePartial,
   type Fetch,
+  openSealedAnswer,
   type OperatorInfo,
   parseInfo,
   parseShare,
@@ -72,7 +74,7 @@ export interface OperatorEndpoint {
 
 /** The operators that answered and the deployment they all report. */
 export interface OperatorSet {
-  /** The deployment every reachable operator reports. */
+  /** The pinned deployment every reachable operator reports. */
   readonly deployment: Deployment;
   /** The reachable operators, in the order their addresses were given. */
   readonly endpoints: readonly OperatorEndpoint[];
@@ -89,10 +91,10 @@ export interface FetchOperatorSetOptions {
   /** How long, in milliseconds, each call to an operator may take. Defaults to 15 seconds. */
   readonly timeoutMs?: number;
   /**
-   * The identifier of the deployment the caller expects, as 32 bytes of hexadecimal digits. Operators that report
-   * another deployment are skipped. Without it, the first operator that answers sets the deployment.
+   * The digest of the published deployment the caller trusts, as 32 bytes of hexadecimal digits, as the deployer
+   * publishes it with the contract address. Operators that report a deployment with another digest are skipped.
    */
-  readonly expectedDeploymentId?: string;
+  readonly expectedDeployment: string;
 }
 
 /** Options of {@link requestAttestation}. */
@@ -133,23 +135,20 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * Asks every operator for its public configuration and checks that they all report the same deployment, so
- * the published PRF public shares and signing keys used to check their answers are the deployment's own.
- * An operator that cannot be reached, answers with garbage or reports another deployment than the expected
- * one is skipped; when no deployment is expected, one that reports another deployment than the others stops
- * the flow, since the client cannot tell which side is right. Use it before the wallet request, to learn the
- * deployment identifier the presentation nonce needs.
+ * Asks every operator for its public configuration and keeps those that report the pinned deployment, so the PRF
+ * public shares and signing keys used to check their answers are those the deployer published, not those an
+ * operator claims. An operator that cannot be reached, answers with garbage or reports a deployment whose digest
+ * is not the expected one is skipped. Use it before the wallet request, to learn the deployment identifier the
+ * presentation nonce needs.
  *
- * @param options The operator addresses, the HTTP client, the call timeout and the expected deployment.
- * @returns The shared deployment and the operators that reported it.
- * @throws {Error} If the expected deployment identifier is not 32 bytes of hexadecimal digits.
- * @throws {ClientError} DEPLOYMENT_MISMATCH if operators disagree, NOT_ENOUGH_OPERATORS if fewer than t answer.
+ * @param options The operator addresses, the HTTP client, the call timeout and the expected deployment digest.
+ * @returns The pinned deployment and the operators that reported it.
+ * @throws {Error} If the expected deployment digest is not 32 bytes of hexadecimal digits.
+ * @throws {ClientError} DEPLOYMENT_MISMATCH if operators claim conflicting indices, NOT_ENOUGH_OPERATORS if fewer
+ * than t report the pinned deployment.
  */
 export async function fetchOperatorSet(options: FetchOperatorSetOptions): Promise<OperatorSet> {
-  const expected =
-    options.expectedDeploymentId === undefined
-      ? undefined
-      : hexToBytes("Expected deployment id", options.expectedDeploymentId, 32);
+  const expected = hexToBytes("Expected deployment", options.expectedDeployment, 32);
   const fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   const failures: OperatorFailure[] = [];
   const answers = await Promise.all(
@@ -169,7 +168,7 @@ export async function fetchOperatorSet(options: FetchOperatorSetOptions): Promis
   for (const answer of answers) {
     if ("failure" in answer) {
       failures.push(answer.failure);
-    } else if (expected !== undefined && !bytesEqual(answer.info.deployment.deploymentId, expected)) {
+    } else if (!bytesEqual(deploymentDigest(answer.info.deployment), expected)) {
       failures.push({ url: answer.url, stage: "info", reason: "UNEXPECTED_DEPLOYMENT" });
     } else {
       reachable.push(answer);
@@ -187,17 +186,9 @@ export async function fetchOperatorSet(options: FetchOperatorSetOptions): Promis
     throw new ClientError("NOT_ENOUGH_OPERATORS", message, failures);
   }
 
-  const reference = JSON.stringify(deploymentToJson(deployment));
   const indices = new Set<number>();
 
   for (const { url, info } of reachable) {
-    if (JSON.stringify(deploymentToJson(info.deployment)) !== reference) {
-      throw new ClientError("DEPLOYMENT_MISMATCH", "Operators report different deployments", [
-        ...failures,
-        { url, stage: "info", reason: "DEPLOYMENT_MISMATCH" }
-      ]);
-    }
-
     if (info.index > deployment.operators.length || indices.has(info.index)) {
       throw new ClientError("DEPLOYMENT_MISMATCH", "Operators report conflicting indices", [
         ...failures,
@@ -252,6 +243,7 @@ class AttestationRun {
     this.body = {
       presentation: request.presentation,
       holderCommitment: bytesToHex(request.holder.holderCommitment),
+      encryptionKey: bytesToHex(request.holder.encryptionKey),
       timestamp: request.timestamp
     };
     this.expiry = BigInt(attestationExpiry(request.timestamp, set.deployment.lifetimeSeconds));
@@ -268,6 +260,36 @@ class AttestationRun {
   }
 
   /**
+   * Calls a route of an operator and opens its answer with the holder's encryption key, for the deployment,
+   * the operator's index, the route, the holder commitment and the request time.
+   *
+   * @param endpoint The operator.
+   * @param route The route.
+   * @param body The JSON body.
+   * @returns The parsed JSON of the opened answer.
+   * @throws {OperatorFault} If the call fails, or the answer is malformed, names another operator or does not open.
+   */
+  private async callSealed(endpoint: OperatorEndpoint, route: ResponseRoute, body: object): Promise<unknown> {
+    const answer = await callOperator(
+      this.fetch,
+      endpoint.url,
+      `/v1/${route}`,
+      body,
+      undefined,
+      this.request.timeoutMs
+    );
+
+    return openSealedAnswer(answer, endpoint.index, (sealed) =>
+      this.request.holder.openResponse(sealed, {
+        deploymentId: this.set.deployment.deploymentId,
+        operatorIndex: endpoint.index,
+        route,
+        timestamp: BigInt(this.request.timestamp)
+      })
+    );
+  }
+
+  /**
    * Asks the next waiting operators for their partials and keeps those whose proof checks against the
    * public share the deployment lists for them.
    *
@@ -280,9 +302,7 @@ class AttestationRun {
     const results = await Promise.all(
       asked.map(async (endpoint) => {
         try {
-          const partial = parseShare(
-            await callOperator(this.fetch, endpoint.url, "/v1/share", this.body, undefined, this.request.timeoutMs)
-          );
+          const partial = parseShare(await this.callSealed(endpoint, "share", this.body));
           const publicShare = this.set.deployment.operators[endpoint.index - 1]?.publicShare;
 
           if (partial.index !== endpoint.index || publicShare === undefined) {
@@ -369,16 +389,7 @@ class AttestationRun {
         this.signTried.add(endpoint.index);
 
         try {
-          const answer = parseSign(
-            await callOperator(
-              this.fetch,
-              endpoint.url,
-              "/v1/sign",
-              { ...this.body, partials },
-              undefined,
-              this.request.timeoutMs
-            )
-          );
+          const answer = parseSign(await this.callSealed(endpoint, "sign", { ...this.body, partials }));
 
           return { index: endpoint.index, signature: this.checkSignature(endpoint, answer, seed) };
         } catch (error) {
@@ -441,31 +452,38 @@ class AttestationRun {
 }
 
 /**
- * Obtains an attestation from t operators of a deployment. The client checks that every operator reports
- * the same deployment, sends the presentation to t operators for their PRF partials and checks each proof
- * against the published public share, asking further operators in place of those that fail. It computes the
- * seed itself, then asks t operators that gave valid partials to sign with all of them, and accepts a
- * signature only if the operator's seed and expiry match and the signature verifies under its listed key.
- * Operators that fail at any step are skipped and reported through the failures.
+ * Obtains an attestation from t operators of a deployment. The client keeps only the operators that report the
+ * pinned deployment, checks that the presentation carries the holder's own nonce, sends the presentation with the
+ * holder's encryption key to t operators for their PRF partials, opens each answer with the holder's secret key
+ * and checks each proof against the public share of the pinned deployment, asking further operators in place of
+ * those that fail. It computes the seed itself, then asks t operators that gave valid partials to sign with all of
+ * them, and accepts a signature only if the operator's seed and expiry match and the signature verifies under the
+ * operator's signing key in the pinned deployment. Operators that fail at any step, including those whose answer
+ * does not open, are skipped and reported through the failures.
  *
- * @param request The operators, holder, presentation, request time and HTTP client.
+ * @param request The operators, expected deployment digest, holder, presentation, request time and HTTP client.
  * @returns The attestation.
- * @throws {Error} If the expected deployment identifier is not 32 bytes of hexadecimal digits.
- * @throws {ClientError} If the operators disagree, too few give valid answers, or the presentation does not
- * disclose a phone number.
+ * @throws {Error} If the expected deployment digest is not 32 bytes of hexadecimal digits.
+ * @throws {ClientError} If the operators claim conflicting indices, too few give valid answers, or the presentation
+ * is not bound to the holder's nonce or does not disclose a phone number.
  */
 export async function requestAttestation(request: AttestationRequest): Promise<Attestation> {
   const fetch = request.fetch ?? globalThis.fetch.bind(globalThis);
   const set = await fetchOperatorSet({
     operators: request.operators,
     fetch,
-    ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
-    ...(request.expectedDeploymentId === undefined ? {} : { expectedDeploymentId: request.expectedDeploymentId })
+    expectedDeployment: request.expectedDeployment,
+    ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs })
   });
 
   for (const failure of set.failures) {
     request.onFailure?.(failure);
   }
+
+  assertPresentationNonce(
+    request.presentation,
+    request.holder.nonceFor(set.deployment.deploymentId, request.timestamp)
+  );
 
   const phoneNumber = presentedPhoneNumber(request.presentation, set.deployment.phoneClaim);
 

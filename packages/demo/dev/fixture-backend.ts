@@ -18,7 +18,7 @@
  * limitations under the License.
  */
 
-import { deploymentToJson } from "@biglup/twdiw-midnight-core";
+import { bytesToHex, deploymentDigest, deploymentToJson } from "@biglup/twdiw-midnight-core";
 import {
   createPresentation,
   createStatusList,
@@ -70,6 +70,8 @@ export interface FixtureBackend {
   readonly operatorPaths: readonly string[];
   /** The path of the relay on the dev server. */
   readonly relayPath: string;
+  /** The digest of the test deployment as hexadecimal digits, the value the page pins. */
+  readonly deploymentDigest: string;
   /**
    * Makes a presentation of a test phone number card for a request.
    *
@@ -189,6 +191,7 @@ export async function startFixtureBackend(): Promise<FixtureBackend> {
     targets,
     operatorPaths,
     relayPath: FIXTURE_RELAY_PATH,
+    deploymentDigest: bytesToHex(deploymentDigest(generated.deployment)),
     presentationFor,
     handle: (request, response, next) => {
       void forward(targets, request, response, next, presentationFor);

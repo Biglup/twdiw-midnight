@@ -18,6 +18,42 @@
  * limitations under the License.
  */
 
+/** The longest chain of causes searched for a WebAssembly trap. */
+const MAX_CAUSE_DEPTH = 16;
+
+/**
+ * The class of the error a WebAssembly instance throws when it traps. The TypeScript library of the packages does
+ * not declare WebAssembly, so the class is read from the global object.
+ */
+export const WasmRuntimeError = (
+  globalThis as unknown as { readonly WebAssembly: { readonly RuntimeError: ErrorConstructor } }
+).WebAssembly.RuntimeError;
+
+/**
+ * Tells whether an error is a WebAssembly trap, or was caused by one. A trap leaves the WebAssembly instance it
+ * happened in corrupted, so every later call into it fails.
+ *
+ * @param error The error.
+ * @returns Whether the error or one of its causes is a WebAssembly RuntimeError.
+ */
+export function isWasmTrap(error: unknown): boolean {
+  let current = error;
+
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
+    if (current instanceof WasmRuntimeError) {
+      return true;
+    }
+
+    if (!(current instanceof Error)) {
+      return false;
+    }
+
+    current = current.cause;
+  }
+
+  return false;
+}
+
 /** The HTTP status of each error code the operator answers with. */
 export const ERROR_STATUS = {
   INVALID_REQUEST: 400,
@@ -45,6 +81,7 @@ export const ERROR_STATUS = {
   PARTIAL_INVALID: 422,
   PARTIALS_BELOW_THRESHOLD: 422,
   OWN_PARTIAL_MISSING: 422,
+  CLIENT_SESSION_LIMIT: 429,
   STATUS_UNAVAILABLE: 503,
   SESSION_LIMIT: 503,
   INTERNAL_ERROR: 500

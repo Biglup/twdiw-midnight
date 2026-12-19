@@ -24,7 +24,6 @@ export type OperatorFailureReason =
   | "TIMEOUT"
   | "INVALID_ANSWER"
   | "REFUSED"
-  | "DEPLOYMENT_MISMATCH"
   | "UNEXPECTED_DEPLOYMENT"
   | "INDEX_MISMATCH"
   | "INVALID_PROOF"
@@ -58,7 +57,8 @@ export type ClientErrorCode =
   | "RELAY_FAILED"
   | "PRESENTATION_EXPIRED"
   | "PRESENTATION_TIMEOUT"
-  | "PRESENTATION_ABORTED";
+  | "PRESENTATION_ABORTED"
+  | "PRESENTATION_NOT_BOUND";
 
 /**
  * An error of the holder client. Its message is made of fixed text, never of a phone number or a

@@ -13,10 +13,11 @@ per holder, such as a fair pre-sale for a show. The labels are in Traditional Ch
    code. The holder scans it with the Digital Identity Wallet and consents. The page collects the presentation,
    asks the operators for an attestation, keeps it on the device and shows "Verified, valid until" its expiry. An
    attestation kept from an earlier visit is shown as verified again while it is valid.
-3. **Join.** The page proves the attestation to the pre-sale contract in the app context
-   `show-2027-03-presale`. The contract records the nullifier, which is different for every app context. A
-   second attempt in the same app context is refused by the contract with `Nullifier already used`, and the page
-   shows "Already registered" instead of an error.
+3. **Join.** The page proves the attestation to the pre-sale contract in the app context `show-2027-03-presale`, bound
+   to the connected wallet: the binding is `claimBinding` of the wallet's shielded address. The contract records the
+   nullifier, which is different for every app context, with that binding, so the organiser can accept the registration
+   only for that address. A second attempt in the same app context is refused by the contract with `Nullifier already
+   used`, and the page shows "Already registered" instead of an error.
 
 The last panel of the page states what each party learned: the holder's device, the relay, the operators, the
 blockchain and contract, and the pre-sale organiser.
@@ -27,15 +28,19 @@ The page reads its settings from `VITE_` environment variables, set in the shell
 read once by a typed module that checks them, and a missing or invalid variable stops the page with a message
 that names it. No file holds them.
 
-| Variable                | Required | Meaning                                                                                             |
-| ----------------------- | -------- | --------------------------------------------------------------------------------------------------- |
-| `VITE_NETWORK`          | Yes      | The Midnight network the wallet must be on: `undeployed`, `preview`, `preprod` or `mainnet`.        |
-| `VITE_CONTRACT_ADDRESS` | Yes      | The address of the deployed contract, as hexadecimal digits.                                        |
-| `VITE_OPERATOR_URLS`    | Yes      | The base addresses of the operators of the deployment, separated by commas.                         |
-| `VITE_RELAY_URL`        | Yes      | The base address of the presentation relay.                                                         |
-| `VITE_ZK_CONFIG_URL`    | Yes      | The base address that serves the compiled circuit keys of the contract.                             |
-| `VITE_APP_CONTEXT`      | No       | The app context name. Defaults to `show-2027-03-presale`.                                           |
-| `VITE_PRIVATE_STATE_ID` | No       | The identifier the contract handle reads its private state from. Defaults to `twdiw-midnight-demo`. |
+| Variable                 | Required | Meaning                                                                                             |
+| ------------------------ | -------- | --------------------------------------------------------------------------------------------------- |
+| `VITE_NETWORK`           | Yes      | The Midnight network the wallet must be on: `undeployed`, `preview`, `preprod` or `mainnet`.        |
+| `VITE_CONTRACT_ADDRESS`  | Yes      | The address of the deployed contract, as hexadecimal digits.                                        |
+| `VITE_OPERATOR_URLS`     | Yes      | The base addresses of the operators of the deployment, separated by commas.                         |
+| `VITE_DEPLOYMENT_DIGEST` | Yes      | The digest the deployer published for the deployment, as 64 hexadecimal digits.                     |
+| `VITE_RELAY_URL`         | Yes      | The base address of the presentation relay.                                                         |
+| `VITE_ZK_CONFIG_URL`     | Yes      | The base address that serves the compiled circuit keys of the contract.                             |
+| `VITE_APP_CONTEXT`       | No       | The app context name. Defaults to `show-2027-03-presale`.                                           |
+| `VITE_PRIVATE_STATE_ID`  | No       | The identifier the contract handle reads its private state from. Defaults to `twdiw-midnight-demo`. |
+
+The page trusts only operators that report the deployment with the digest in `VITE_DEPLOYMENT_DIGEST`, and skips
+the others. It is the deployment digest of [deploying.md](deploying.md), published with the contract address.
 
 An address that starts with a slash is taken relative to the origin the page is served from. Because the
 operators and the relay are separate services, a page served from another origin needs them to answer with the
@@ -45,6 +50,7 @@ cross-origin headers the browser requires, as described in the presentation rela
 VITE_NETWORK=preprod \
 VITE_CONTRACT_ADDRESS=<address> \
 VITE_OPERATOR_URLS=https://attester-1.example,https://attester-2.example,https://attester-3.example \
+VITE_DEPLOYMENT_DIGEST=<deployment digest> \
 VITE_RELAY_URL=https://relay.example \
 VITE_ZK_CONFIG_URL=https://keys.example/presale \
 npm run dev -w packages/demo
@@ -59,7 +65,7 @@ Starting the dev server with `DEMO_FIXTURES=1` (`npm run dev:fixtures -w package
 operators and a relay with a generated test deployment. The deployment is dealt in memory, accepts only the
 test issuer of the fixtures package and is gone when the server stops. Nothing is written to disk and nothing is
 downloaded. The dev server forwards the page's requests to these services and points the page's configuration at
-them, so the page needs no variables in this mode.
+them, including the digest of the test deployment, so the page needs no variables in this mode.
 
 While the page waits for the wallet app, a **Use test presentation** button asks the dev server for a
 presentation of a test phone number card made for the nonce and audience of the open session. The page then

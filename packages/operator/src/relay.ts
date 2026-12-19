@@ -22,13 +22,13 @@ import { presentationNonce } from "@biglup/twdiw-midnight-core";
 import { type Credential, init, verifyPresentation } from "@biglup/twdiw-verify";
 import { randomBytes, sign } from "node:crypto";
 
-import { OperatorError } from "./errors.js";
+import { isWasmTrap, OperatorError } from "./errors.js";
 import type { RelayConfig } from "./relay-config.js";
 import type { SessionRequest } from "./requests.js";
 import { isAcceptedIssuer, MAX_PRESENTATION_BYTES } from "./verification.js";
 
 /** The most sessions the relay holds at once. Further sessions are refused until some end. */
-export const MAX_RELAY_SESSIONS = 1024;
+export const MAX_RELAY_SESSIONS = 16_384;
 
 /** The media type of a request object. */
 export const REQUEST_OBJECT_MEDIA_TYPE = "application/oauth-authz-req+jwt";
@@ -51,7 +51,10 @@ const SCENARIO = "Phone number check";
 /** Why the presentation is asked for, as the wallet shows it to the holder. */
 const PURPOSE = "Prove that you hold a valid phone number card, without revealing the number to apps";
 
-/** What the relay keeps for one session until it is collected or expires. */
+/**
+ * What the relay keeps for one session until it is collected or expires. The request object is not kept: it is
+ * signed again from these values each time the wallet fetches it.
+ */
 interface Session {
   /** The identifier the holder client polls with. */
   readonly id: string;
@@ -59,10 +62,15 @@ interface Session {
   readonly state: string;
   /** The nonce of the request object. */
   readonly nonce: string;
-  /** Time, in seconds since the Unix epoch, at which the session is forgotten. */
-  readonly expiresAt: number;
-  /** The signed request object. */
-  readonly requestObject: string;
+  /** The address of the client that opened the session. */
+  readonly client: string;
+  /** Time, in seconds since the Unix epoch, at which the lifetime of the session ends. */
+  readonly endsAt: number;
+  /**
+   * Time, in seconds since the Unix epoch, at which the session is forgotten: the end of the idle time until the
+   * wallet fetches the request object, then the end of the lifetime.
+   */
+  expiresAt: number;
   /** The presentation the wallet posted, once it did. */
   presentation: string | undefined;
 }
@@ -165,14 +173,15 @@ export function parseWalletResponse(body: string): WalletResponse {
 }
 
 /**
- * Carries a presentation from the wallet app to the holder client. The holder client opens a session for
- * its holder commitment and request time; the relay answers with a link to a signed OID4VP request object
- * whose nonce is the presentation nonce of that commitment, so the presentation the wallet makes is bound to
- * the holder. The wallet posts the presentation back with direct_post, and the holder client collects it
- * once. Sessions live in memory only, for a short lifetime, and a presentation is deleted when it is
- * collected. The relay checks that a posted presentation verifies for the session's nonce and audience and
- * that its credentials come from accepted issuers, so that only such a presentation can fill the session, but
- * it reads no claim from it: the operators verify it in full.
+ * Carries a presentation from the wallet app to the holder client. The holder client opens a session for its holder
+ * commitment, encryption key and request time; the relay answers with a link to a signed OID4VP request object whose
+ * nonce is the presentation nonce of those values, so the presentation the wallet makes is bound to the holder and
+ * the operators encrypt their answers to the holder's key. The wallet posts the presentation back with direct_post,
+ * and the holder client collects it once. Sessions live in memory only, for a short lifetime, and a presentation is
+ * deleted when it is collected. A session the wallet has not fetched yet lives for the shorter idle time only, and
+ * one client address can hold a limited number of sessions. The relay checks that a posted presentation verifies for
+ * the session's nonce and audience and that its credentials come from accepted issuers, so that only such a
+ * presentation can fill the session, but it reads no claim from it: the operators verify it in full.
  */
 export class Relay {
   /** The validated configuration the relay runs with. */
@@ -180,6 +189,8 @@ export class Relay {
   private readonly now: () => number;
   private readonly sessions = new Map<string, Session>();
   private readonly sessionIds = new Map<string, string>();
+  private readonly unfetched = new Map<string, Session>();
+  private readonly clientCounts = new Map<string, number>();
 
   /**
    * Creates a relay. Use {@link Relay.create}, which also loads the verifier.
@@ -215,14 +226,16 @@ export class Relay {
   }
 
   /**
-   * Opens a session for a holder commitment and request time.
+   * Opens a session for a holder commitment, encryption key and request time. The session expires after the idle
+   * time unless the wallet fetches its request object before.
    *
-   * @param request The holder commitment and the request time.
+   * @param request The holder commitment, the holder's encryption key and the request time.
+   * @param client The address of the client that asks.
    * @returns The session identifier, the wallet link and the expiry.
    * @throws {OperatorError} STALE_TIMESTAMP if the request time is outside the clock skew, SESSION_LIMIT if
-   * too many sessions are open.
+   * too many sessions are open, CLIENT_SESSION_LIMIT if the client holds as many sessions as it may.
    */
-  open(request: SessionRequest): SessionResponse {
+  open(request: SessionRequest, client: string): SessionResponse {
     const now = this.now();
     const { config } = this;
 
@@ -236,25 +249,36 @@ export class Relay {
       throw new OperatorError("SESSION_LIMIT");
     }
 
+    const held = this.clientCounts.get(client) ?? 0;
+
+    if (held >= config.maxSessionsPerClient) {
+      throw new OperatorError("CLIENT_SESSION_LIMIT");
+    }
+
     const id = randomId();
     const state = randomId();
     const nonce = presentationNonce(
       request.holderCommitment,
+      request.encryptionKey,
       config.deployment.deploymentId,
       BigInt(request.timestamp)
     );
-    const expiresAt = now + config.sessionLifetimeSeconds;
+    const expiresAt = now + config.sessionIdleSeconds;
     const requestUri = config.publicUrl + REQUESTS_PATH + state;
-
-    this.sessions.set(id, {
+    const session: Session = {
       id,
       state,
       nonce,
+      client,
+      endsAt: now + config.sessionLifetimeSeconds,
       expiresAt,
-      requestObject: this.signRequestObject(state, nonce, expiresAt),
       presentation: undefined
-    });
+    };
+
+    this.sessions.set(id, session);
     this.sessionIds.set(state, id);
+    this.unfetched.set(id, session);
+    this.clientCounts.set(client, held + 1);
 
     return {
       sessionId: id,
@@ -265,7 +289,7 @@ export class Relay {
   }
 
   /**
-   * Returns the request object of a session to the wallet.
+   * Signs the request object of a session for the wallet. From then on the session lives for its full lifetime.
    *
    * @param state The state named in the request address.
    * @returns The signed request object.
@@ -273,7 +297,12 @@ export class Relay {
    * wallet already answered it.
    */
   requestObject(state: string): string {
-    return this.answerable(state).requestObject;
+    const session = this.answerable(state);
+
+    this.unfetched.delete(session.id);
+    session.expiresAt = session.endsAt;
+
+    return this.signRequestObject(session.state, session.nonce, session.endsAt);
   }
 
   /**
@@ -283,6 +312,7 @@ export class Relay {
    *
    * @param response The state and the presentation.
    * @throws {OperatorError} SESSION_NOT_FOUND, SESSION_ANSWERED or INVALID_PRESENTATION.
+   * @throws {Error} A WebAssembly trap, unchanged, so the service treats it as fatal.
    */
   receive(response: WalletResponse): void {
     const session = this.answerable(response.state);
@@ -299,7 +329,11 @@ export class Relay {
       });
 
       credentials = result.valid ? result.presentation()?.credentials : undefined;
-    } catch {
+    } catch (error) {
+      if (isWasmTrap(error)) {
+        throw error;
+      }
+
       credentials = undefined;
     }
 
@@ -323,9 +357,7 @@ export class Relay {
    * @throws {OperatorError} SESSION_NOT_FOUND if the session is unknown, expired or already collected.
    */
   collect(id: string): SessionStatus {
-    this.sweep(this.now());
-
-    const session = this.sessions.get(id);
+    const session = this.live(this.sessions.get(id));
 
     if (session === undefined) {
       throw new OperatorError("SESSION_NOT_FOUND");
@@ -348,10 +380,8 @@ export class Relay {
    * @throws {OperatorError} SESSION_NOT_FOUND or SESSION_ANSWERED.
    */
   private answerable(state: string): Session {
-    this.sweep(this.now());
-
     const id = this.sessionIds.get(state);
-    const session = id === undefined ? undefined : this.sessions.get(id);
+    const session = this.live(id === undefined ? undefined : this.sessions.get(id));
 
     if (session === undefined) {
       throw new OperatorError("SESSION_NOT_FOUND");
@@ -365,26 +395,61 @@ export class Relay {
   }
 
   /**
-   * Forgets every session whose lifetime is over.
+   * Sweeps the expired sessions and tells whether a session is still held.
+   *
+   * @param session The session, or undefined.
+   * @returns The session, or undefined if it was not given or has expired.
+   */
+  private live(session: Session | undefined): Session | undefined {
+    const now = this.now();
+
+    this.sweep(now);
+
+    if (session === undefined || session.expiresAt <= now) {
+      return undefined;
+    }
+
+    return session;
+  }
+
+  /**
+   * Forgets the sessions whose idle time or lifetime is over. Both maps are in the order sessions were opened,
+   * which is also the order of their idle and lifetime ends, so each walk stops at the first session still held.
    *
    * @param now The current time in seconds since the Unix epoch.
    */
   private sweep(now: number): void {
-    for (const session of this.sessions.values()) {
-      if (session.expiresAt <= now) {
+    for (const queue of [this.unfetched, this.sessions]) {
+      for (const session of queue.values()) {
+        if (session.expiresAt > now) {
+          break;
+        }
+
         this.delete(session);
       }
     }
   }
 
   /**
-   * Forgets a session.
+   * Forgets a session and frees its place in the count of its client.
    *
    * @param session The session.
    */
   private delete(session: Session): void {
-    this.sessions.delete(session.id);
+    if (!this.sessions.delete(session.id)) {
+      return;
+    }
+
+    const held = (this.clientCounts.get(session.client) ?? 1) - 1;
+
     this.sessionIds.delete(session.state);
+    this.unfetched.delete(session.id);
+
+    if (held === 0) {
+      this.clientCounts.delete(session.client);
+    } else {
+      this.clientCounts.set(session.client, held);
+    }
   }
 
   /**

@@ -18,17 +18,37 @@
  * limitations under the License.
  */
 
-import { bytesToHex, generateHolderSecret, holderCommitment, presentationNonce } from "@biglup/twdiw-midnight-core";
+import {
+  bytesToHex,
+  type EncryptionKeyPair,
+  generateEncryptionKeyPair,
+  generateHolderSecret,
+  hexToBytes,
+  holderCommitment,
+  openResponse,
+  presentationNonce
+} from "@biglup/twdiw-midnight-core";
 import { createTestKey, DEFAULT_PHONE_CLAIM, didFromJwk } from "@biglup/twdiw-midnight-fixtures";
 import { createPublicKey, verify } from "node:crypto";
+import type { IncomingMessage } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_RELAY_SESSIONS, OperatorError, type RunningServer, startRelayServer } from "../src/index.js";
+import {
+  clientAddress,
+  DEFAULT_MAX_SESSIONS_PER_CLIENT,
+  MAX_RELAY_SESSIONS,
+  normalizeAddress,
+  OperatorError,
+  type RunningServer,
+  type SessionRequest,
+  startRelayServer
+} from "../src/index.js";
 import {
   call,
   jwtPayload,
   localAddress,
   NOW,
+  RELAY_IDLE_SECONDS,
   RELAY_LIFETIME_SECONDS,
   RELAY_PUBLIC_URL,
   simulateWallet,
@@ -40,23 +60,34 @@ import {
 
 const PHONE_NUMBER = "0987654321";
 
-/** A holder of the tests: a commitment and the body that opens a session for it. */
+/** A holder of the tests: a commitment, an encryption key pair and the body that opens a session for them. */
 interface SessionHolder {
   /** The holder commitment. */
   readonly commitment: Uint8Array;
+  /** The key pair the operators encrypt their answers to. */
+  readonly encryptionKeys: EncryptionKeyPair;
   /** The body of POST /v1/sessions. */
-  readonly body: { holderCommitment: string; timestamp: number };
+  readonly body: { holderCommitment: string; encryptionKey: string; timestamp: number };
 }
 
 /**
- * Creates a holder with a fresh commitment.
+ * Creates a holder with a fresh commitment and encryption key pair.
  *
  * @returns The holder.
  */
 function newHolder(): SessionHolder {
   const commitment = holderCommitment(generateHolderSecret());
+  const encryptionKeys = generateEncryptionKeyPair();
 
-  return { commitment, body: { holderCommitment: bytesToHex(commitment), timestamp: NOW } };
+  return {
+    commitment,
+    encryptionKeys,
+    body: {
+      holderCommitment: bytesToHex(commitment),
+      encryptionKey: bytesToHex(encryptionKeys.publicKey),
+      timestamp: NOW
+    }
+  };
 }
 
 /**
@@ -74,6 +105,36 @@ async function openSession(server: RunningServer, holder: SessionHolder): Promis
   }
 
   return { sessionId: String(answer.body["sessionId"]), link: String(answer.body["link"]) };
+}
+
+/**
+ * Makes the request that opens a session for a holder, as the relay reads it.
+ *
+ * @param holder The holder.
+ * @returns The request.
+ */
+function sessionRequest(holder: SessionHolder): SessionRequest {
+  return { holderCommitment: holder.commitment, encryptionKey: holder.encryptionKeys.publicKey, timestamp: NOW };
+}
+
+/**
+ * Opens a session with an X-Forwarded-For header.
+ *
+ * @param server The relay service.
+ * @param forwardedFor The value of the header.
+ * @returns The HTTP status and the parsed answer.
+ */
+async function openForwarded(
+  server: RunningServer,
+  forwardedFor: string
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(server.url + "/v1/sessions", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": forwardedFor },
+    body: JSON.stringify(newHolder().body)
+  });
+
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
 /**
@@ -115,7 +176,7 @@ describe("presentation relay", () => {
     const requestUri = String(answer.body["requestUri"]);
 
     expect(answer.status).toBe(200);
-    expect(answer.body["expiresAt"]).toBe(NOW + RELAY_LIFETIME_SECONDS);
+    expect(answer.body["expiresAt"]).toBe(NOW + RELAY_IDLE_SECONDS);
     expect(String(answer.body["sessionId"])).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(requestUri.startsWith(RELAY_PUBLIC_URL + "/v1/requests/")).toBe(true);
     expect(answer.body["link"]).toBe(
@@ -154,7 +215,12 @@ describe("presentation relay", () => {
       response_mode: "direct_post",
       client_id: relay.deployment.deployment.audience,
       response_uri: RELAY_PUBLIC_URL + "/v1/responses",
-      nonce: presentationNonce(holder.commitment, relay.deployment.deployment.deploymentId, BigInt(NOW)),
+      nonce: presentationNonce(
+        holder.commitment,
+        holder.encryptionKeys.publicKey,
+        relay.deployment.deployment.deploymentId,
+        BigInt(NOW)
+      ),
       state: requestUri.slice((RELAY_PUBLIC_URL + "/v1/requests/").length),
       client_metadata: { vp_formats: { jwt_vc: { alg: ["ES256"] }, jwt_vp: { alg: ["ES256"] } } },
       iss: relay.clientId,
@@ -182,7 +248,7 @@ describe("presentation relay", () => {
     const session = await openSession(relay.server, newHolder());
     const pending = await call(relay.server, "/v1/sessions/" + session.sessionId);
 
-    expect(pending.body).toEqual({ status: "pending", expiresAt: NOW + RELAY_LIFETIME_SECONDS });
+    expect(pending.body).toEqual({ status: "pending", expiresAt: NOW + RELAY_IDLE_SECONDS });
 
     const wallet = await simulateWallet(relay.server, session.link);
 
@@ -201,7 +267,7 @@ describe("presentation relay", () => {
     ).toBe(404);
   });
 
-  it("hands over a presentation the operators accept for the holder commitment", async () => {
+  it("hands over a presentation the operators accept for the holder commitment and encryption key", async () => {
     const holder = newHolder();
     const operators = await startOperators(relay.deployment.configs, new StatusFixtures());
 
@@ -219,8 +285,20 @@ describe("presentation relay", () => {
 
       const share = await call(operator, "/v1/share", { ...holder.body, presentation: received.body["presentation"] });
 
+      const opened = openResponse({
+        deploymentId: relay.deployment.deployment.deploymentId,
+        operatorIndex: 1,
+        route: "share",
+        holderCommitment: holder.commitment,
+        timestamp: BigInt(NOW),
+        ephemeralKey: hexToBytes("Ephemeral key", String(share.body["ephemeralKey"]), 32),
+        ciphertext: Buffer.from(String(share.body["ciphertext"]), "hex"),
+        secretKey: holder.encryptionKeys.secretKey
+      });
+
       expect(share.status).toBe(200);
       expect(share.body["index"]).toBe(1);
+      expect(JSON.parse(new TextDecoder().decode(opened))).toMatchObject({ index: 1 });
     } finally {
       await operators.close();
     }
@@ -267,10 +345,71 @@ describe("presentation relay", () => {
     expect(valid.status).toBe(200);
   });
 
+  it("signs the request object again each time the wallet fetches it", async () => {
+    const session = await openSession(relay.server, newHolder());
+    const address = localAddress(relay.server, new URL(session.link).searchParams.get("request_uri") ?? "");
+    const first = await (await fetch(address)).text();
+
+    relay.clock.now += 5;
+
+    const second = await (await fetch(address)).text();
+    const publicKey = createPublicKey({
+      key: { kty: "EC", crv: "P-256", x: relay.key.x, y: relay.key.y },
+      format: "jwk"
+    });
+
+    for (const requestObject of [first, second]) {
+      const [header = "", payload = "", signature = ""] = requestObject.split(".");
+
+      expect(
+        verify(
+          "sha256",
+          Buffer.from(`${header}.${payload}`, "ascii"),
+          { key: publicKey, dsaEncoding: "ieee-p1363" },
+          Buffer.from(signature, "base64url")
+        )
+      ).toBe(true);
+    }
+
+    expect(jwtPayload(second)).toEqual(jwtPayload(first));
+    expect(jwtPayload(first)["exp"]).toBe(NOW + RELAY_LIFETIME_SECONDS);
+  });
+
+  it("forgets a session whose request object the wallet did not fetch after the idle time", async () => {
+    const idle = await openSession(relay.server, newHolder());
+    const fetched = await openSession(relay.server, newHolder());
+
+    await fetch(localAddress(relay.server, new URL(fetched.link).searchParams.get("request_uri") ?? ""));
+    relay.clock.now += RELAY_IDLE_SECONDS - 1;
+
+    expect((await call(relay.server, "/v1/sessions/" + idle.sessionId)).body).toEqual({
+      status: "pending",
+      expiresAt: NOW + RELAY_IDLE_SECONDS
+    });
+    expect((await call(relay.server, "/v1/sessions/" + fetched.sessionId)).body).toEqual({
+      status: "pending",
+      expiresAt: NOW + RELAY_LIFETIME_SECONDS
+    });
+
+    relay.clock.now += 1;
+
+    expect((await call(relay.server, "/v1/sessions/" + idle.sessionId)).status).toBe(404);
+    expect(
+      (await fetch(localAddress(relay.server, new URL(idle.link).searchParams.get("request_uri") ?? ""))).status
+    ).toBe(404);
+    expect(relay.relay.size).toBe(1);
+
+    const wallet = await simulateWallet(relay.server, fetched.link);
+    const received = await call(relay.server, "/v1/sessions/" + fetched.sessionId);
+
+    expect(received.body).toEqual({ status: "received", presentation: wallet.presentation });
+  });
+
   it("forgets sessions after their lifetime, answered or not", async () => {
     const waiting = await openSession(relay.server, newHolder());
     const answered = await openSession(relay.server, newHolder());
 
+    await fetch(localAddress(relay.server, new URL(waiting.link).searchParams.get("request_uri") ?? ""));
     await simulateWallet(relay.server, answered.link);
     relay.clock.now += RELAY_LIFETIME_SECONDS - 1;
 
@@ -298,19 +437,127 @@ describe("presentation relay", () => {
   });
 
   it("refuses new sessions while it holds the most it can", () => {
-    const holder = newHolder();
+    const request = sessionRequest(newHolder());
 
     for (let count = 0; count < MAX_RELAY_SESSIONS; count += 1) {
-      relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW });
+      relay.relay.open(request, `10.${String(count >> 16)}.${String((count >> 8) & 255)}.${String(count & 255)}`);
     }
 
-    expect(() => relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW })).toThrow(
-      new OperatorError("SESSION_LIMIT")
+    expect(MAX_RELAY_SESSIONS).toBe(16_384);
+    expect(() => relay.relay.open(request, "198.51.100.1")).toThrow(new OperatorError("SESSION_LIMIT"));
+
+    relay.clock.now += RELAY_IDLE_SECONDS;
+
+    expect(relay.relay.open(request, "198.51.100.1").sessionId).toHaveLength(43);
+    expect(relay.relay.size).toBe(1);
+  });
+
+  it("refuses a client more sessions than its share while other clients still open theirs", () => {
+    const request = sessionRequest(newHolder());
+
+    for (let count = 0; count < DEFAULT_MAX_SESSIONS_PER_CLIENT; count += 1) {
+      relay.relay.open(request, "198.51.100.1");
+    }
+
+    expect(() => relay.relay.open(request, "198.51.100.1")).toThrow(new OperatorError("CLIENT_SESSION_LIMIT"));
+    expect(relay.relay.open(request, "198.51.100.2").sessionId).toHaveLength(43);
+
+    relay.clock.now += RELAY_IDLE_SECONDS;
+
+    expect(relay.relay.open(request, "198.51.100.1").sessionId).toHaveLength(43);
+  });
+
+  it("frees a client's place when its presentation is collected", async () => {
+    const sessions = [];
+
+    for (let count = 0; count < DEFAULT_MAX_SESSIONS_PER_CLIENT; count += 1) {
+      sessions.push(await openSession(relay.server, newHolder()));
+    }
+
+    const refused = await call(relay.server, "/v1/sessions", newHolder().body);
+    const [first] = sessions;
+
+    expect(refused).toMatchObject({ status: 429, body: { error: "CLIENT_SESSION_LIMIT" } });
+
+    if (first === undefined) {
+      throw new Error("No session");
+    }
+
+    await simulateWallet(relay.server, first.link);
+    await call(relay.server, "/v1/sessions/" + first.sessionId);
+
+    expect((await call(relay.server, "/v1/sessions", newHolder().body)).status).toBe(200);
+  });
+
+  it("counts sessions by connection address and ignores X-Forwarded-For by default", async () => {
+    for (let count = 0; count < DEFAULT_MAX_SESSIONS_PER_CLIENT; count += 1) {
+      expect((await openForwarded(relay.server, `198.51.100.${String(count)}`)).status).toBe(200);
+    }
+
+    expect(await openForwarded(relay.server, "198.51.100.200")).toMatchObject({
+      status: 429,
+      body: { error: "CLIENT_SESSION_LIMIT" }
+    });
+  });
+
+  it("counts sessions by the last X-Forwarded-For entry behind a trusted proxy", async () => {
+    const proxied = await startTestRelay(1, 1, { trustProxy: true });
+
+    try {
+      for (let count = 0; count < DEFAULT_MAX_SESSIONS_PER_CLIENT; count += 1) {
+        const forwarded = count % 2 === 0 ? `203.0.113.${String(count)}, 198.51.100.7` : "::ffff:198.51.100.7";
+
+        expect((await openForwarded(proxied.server, forwarded)).status).toBe(200);
+      }
+
+      expect((await openForwarded(proxied.server, "203.0.113.99, 198.51.100.7")).status).toBe(429);
+      expect((await openForwarded(proxied.server, "198.51.100.7:40001")).status).toBe(429);
+      expect((await openForwarded(proxied.server, "198.51.100.7:40002")).status).toBe(429);
+      expect((await openForwarded(proxied.server, "198.51.100.7, 198.51.100.8")).status).toBe(200);
+      expect((await call(proxied.server, "/v1/sessions", newHolder().body)).status).toBe(200);
+    } finally {
+      await proxied.server.close();
+    }
+  });
+
+  it("counts IPv6 clients by their /64 prefix", () => {
+    const request = sessionRequest(newHolder());
+
+    for (let count = 0; count < DEFAULT_MAX_SESSIONS_PER_CLIENT; count += 1) {
+      relay.relay.open(request, normalizeAddress(`2001:db8:1:2:${String(count)}::${String(count + 1)}`));
+    }
+
+    expect(() => relay.relay.open(request, normalizeAddress("2001:db8:1:2:ffff::1"))).toThrow(
+      new OperatorError("CLIENT_SESSION_LIMIT")
     );
+    expect(relay.relay.open(request, normalizeAddress("2001:db8:1:3::1")).sessionId).toHaveLength(43);
+  });
 
-    relay.clock.now += RELAY_LIFETIME_SECONDS;
+  it("writes client addresses in one form", () => {
+    const request = (forwardedFor: string | undefined, remoteAddress: string | undefined): IncomingMessage =>
+      ({
+        headers: forwardedFor === undefined ? {} : { "x-forwarded-for": forwardedFor },
+        socket: { remoteAddress }
+      }) as unknown as IncomingMessage;
 
-    expect(relay.relay.open({ holderCommitment: holder.commitment, timestamp: NOW }).sessionId).toHaveLength(43);
+    expect(normalizeAddress("::FFFF:192.0.2.1")).toBe("192.0.2.1");
+    expect(normalizeAddress("2001:DB8::1")).toBe("2001:db8:0:0::/64");
+    expect(normalizeAddress("2001:0db8:0001:0002:0003:0004:0005:0006")).toBe("2001:db8:1:2::/64");
+    expect(normalizeAddress("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
+    expect(normalizeAddress("64:ff9b::192.0.2.1")).toBe("64:ff9b:0:0::/64");
+    expect(normalizeAddress("::1")).toBe("0:0:0:0::/64");
+    expect(normalizeAddress("192.0.2.1")).toBe("192.0.2.1");
+    expect(normalizeAddress("::ffff:c000:201")).toBe("192.0.2.1");
+    expect(normalizeAddress("0:0:0:0:0:ffff:192.0.2.1")).toBe("192.0.2.1");
+    expect(normalizeAddress("::fffe:c000:201")).toBe("0:0:0:0::/64");
+    expect(clientAddress(request("192.0.2.9", "::ffff:192.0.2.1"), false)).toBe("192.0.2.1");
+    expect(clientAddress(request("192.0.2.8,  192.0.2.9 ", "192.0.2.1"), true)).toBe("192.0.2.9");
+    expect(clientAddress(request(undefined, "192.0.2.1"), true)).toBe("192.0.2.1");
+    expect(clientAddress(request("192.0.2.9:51234", "192.0.2.1"), true)).toBe("192.0.2.9");
+    expect(clientAddress(request("[2001:db8:1:2::9]", "192.0.2.1"), true)).toBe("2001:db8:1:2::/64");
+    expect(clientAddress(request("192.0.2.8, [2001:db8:1:2::9]:443", "192.0.2.1"), true)).toBe("2001:db8:1:2::/64");
+    expect(clientAddress(request("[::ffff:192.0.2.9]:80", "192.0.2.1"), true)).toBe("192.0.2.9");
+    expect(clientAddress(request(undefined, undefined), false)).toBe("unknown");
   });
 
   describe("refuses malformed requests", () => {
@@ -320,6 +567,20 @@ describe("presentation relay", () => {
 
       expect(missing.body).toMatchObject({ error: "INVALID_REQUEST", reason: "holderCommitment" });
       expect(short.body).toMatchObject({ error: "INVALID_REQUEST", reason: "holderCommitment" });
+    });
+
+    it("without an encryption key or with a malformed one", async () => {
+      const { holderCommitment: commitment } = newHolder().body;
+      const missing = await call(relay.server, "/v1/sessions", { holderCommitment: commitment, timestamp: NOW });
+      const short = await call(relay.server, "/v1/sessions", {
+        holderCommitment: commitment,
+        encryptionKey: "00".repeat(31),
+        timestamp: NOW
+      });
+
+      expect(missing).toMatchObject({ status: 400, body: { error: "INVALID_REQUEST", reason: "encryptionKey" } });
+      expect(short).toMatchObject({ status: 400, body: { error: "INVALID_REQUEST", reason: "encryptionKey" } });
+      expect(relay.relay.size).toBe(0);
     });
 
     it("with a form that lacks a field or repeats one", async () => {

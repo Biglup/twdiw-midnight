@@ -18,9 +18,12 @@
  * limitations under the License.
  */
 
+import { bytesToHex, deploymentDigest } from "@biglup/twdiw-midnight-core";
 import {
   jwtPayload,
+  localAddress,
   NOW,
+  RELAY_IDLE_SECONDS,
   RELAY_LIFETIME_SECONDS,
   simulateWallet,
   startOperators,
@@ -96,7 +99,7 @@ describe("startPresentation", () => {
     const wallet = await simulateWallet(relay.server, session.link);
 
     expect(session.timestamp).toBe(NOW);
-    expect(session.expiresAt).toBe(NOW + RELAY_LIFETIME_SECONDS);
+    expect(session.expiresAt).toBe(NOW + RELAY_IDLE_SECONDS);
     expect(session.link.startsWith("modadigitalwallet://authorize?")).toBe(true);
     expect(jwtPayload(wallet.requestObject)["nonce"]).toBe(
       holder.nonceFor(relay.deployment.deployment.deploymentId, NOW)
@@ -117,6 +120,7 @@ describe("startPresentation", () => {
 
       const attestation = await requestAttestation({
         operators: operators.servers.map((server) => server.url),
+        expectedDeployment: bytesToHex(deploymentDigest(relay.deployment.deployment)),
         holder,
         presentation: await waiting,
         timestamp: session.timestamp
@@ -151,7 +155,16 @@ describe("startPresentation", () => {
   it("reports a session the relay forgot", async () => {
     const { session } = await open();
 
+    await fetch(localAddress(relay.server, session.requestUri));
     relay.clock.now += RELAY_LIFETIME_SECONDS;
+
+    expect((await failure(() => session.waitForPresentation())).code).toBe("PRESENTATION_EXPIRED");
+  });
+
+  it("reports a session the wallet did not open within the idle time", async () => {
+    const { session } = await open();
+
+    relay.clock.now += RELAY_IDLE_SECONDS;
 
     expect((await failure(() => session.waitForPresentation())).code).toBe("PRESENTATION_EXPIRED");
   });

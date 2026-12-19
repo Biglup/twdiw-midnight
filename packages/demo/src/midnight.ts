@@ -22,6 +22,7 @@ import type { ConnectedAPI, InitialAPI } from "@midnightntwrk/dapp-connector-api
 import {
   appContext,
   type Attestation,
+  claimBinding,
   type KeyValueStorage,
   proveForApp,
   witnessesFor
@@ -189,7 +190,8 @@ async function createSession(api: ConnectedAPI, config: DemoConfig, storage: Key
 
 /**
  * Connects to the holder's wallet through the DApp connector and checks it is on the configured network.
- * It prefers Lace when several wallets are installed.
+ * It prefers Lace when several wallets are installed. A join binds the proof to the wallet's shielded address,
+ * so the pre-sale can accept the nullifier only for that address.
  *
  * @param config The page configuration.
  * @param storage Where the storage password is kept. Defaults to the browser's local storage.
@@ -230,9 +232,11 @@ export async function connectWallet(
       }
 
       const { contract, providers } = await open(attestation);
+      const { shieldedAddress } = await api.getShieldedAddresses();
       const proof = await proveForApp({
         attestation,
         appContext: appContext(config.appContextName),
+        binding: claimBinding(shieldedAddress),
         contract,
         providers,
         privateStateId: config.privateStateId

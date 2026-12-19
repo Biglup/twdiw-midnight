@@ -24,6 +24,7 @@ import {
   attestationMessage,
   bytesToHex,
   decodeSignature,
+  generateEncryptionKeyPair,
   generateHolderSecret,
   holderCommitment,
   nullifier,
@@ -66,6 +67,7 @@ import {
   collectPartials,
   LIFETIME_SECONDS,
   NOW,
+  openAnswer,
   STATUS_KEYS_URL,
   proveWithContract,
   type RunningOperators,
@@ -329,6 +331,80 @@ describe("operator service", () => {
     ).toBe(true);
   });
 
+  describe("encrypts its answers to the holder's key", () => {
+    it("answers /v1/share with the index in the clear and the partial only inside the ciphertext", async () => {
+      const holder = testHolder(deployment);
+      const answer = await call(operator(2), "/v1/share", shareBody(holder));
+      const opened = openAnswer(holder, "share", answer.body) as { partial: string; dleqProof: { challenge: string } };
+
+      expect(answer.status).toBe(200);
+      expect(Object.keys(answer.body).sort()).toEqual(["ciphertext", "ephemeralKey", "index"]);
+      expect(answer.body["index"]).toBe(2);
+      expect(answer.body["ephemeralKey"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(answer.body["ciphertext"]).toMatch(/^[0-9a-f]+$/);
+      expect(opened).toMatchObject({ index: 2 });
+      expect(answer.text).not.toContain(opened.partial);
+      expect(answer.text).not.toContain(opened.dleqProof.challenge);
+    });
+
+    it("answers /v1/sign without the seed or the signature in the clear", async () => {
+      const holder = testHolder(deployment);
+      const partials = await collectPartials([operator(1), operator(2)], holder);
+      const answer = await call(operator(1), "/v1/sign", { ...shareBody(holder), partials });
+      const opened = openAnswer(holder, "sign", answer.body) as {
+        seed: string;
+        signature: { announcement: string; response: string };
+      };
+
+      expect(answer.status).toBe(200);
+      expect(Object.keys(answer.body).sort()).toEqual(["ciphertext", "ephemeralKey", "index"]);
+      expect(opened.seed).toMatch(/^[0-9a-f]{64}$/);
+      expect(answer.text).not.toContain(opened.seed);
+      expect(answer.text).not.toContain(opened.signature.announcement);
+      expect(answer.text).not.toContain(opened.signature.response);
+    });
+
+    it("cannot be read without the holder's secret key", async () => {
+      const holder = testHolder(deployment);
+      const answer = await call(operator(1), "/v1/share", shareBody(holder));
+      const thief = {
+        ...holder,
+        encryptionKeys: { ...holder.encryptionKeys, secretKey: generateEncryptionKeyPair().secretKey }
+      };
+
+      expect(answer.status).toBe(200);
+      expect(() => openAnswer(thief, "share", answer.body)).toThrow("The response cannot be opened");
+      expect(() => openAnswer(holder, "sign", answer.body)).toThrow("The response cannot be opened");
+    });
+
+    it("refuses a request without an encryption key", async () => {
+      const body = shareBody(testHolder(deployment));
+
+      delete body["encryptionKey"];
+
+      const answer = await call(operator(1), "/v1/share", body);
+
+      expect(answer.status).toBe(400);
+      expect(answer.body).toMatchObject({ error: "INVALID_REQUEST", reason: "encryptionKey" });
+    });
+
+    it("refuses an encryption key of low order even when the nonce commits to it", async () => {
+      const lowOrder = new Uint8Array(32);
+
+      lowOrder[0] = 1;
+
+      const holder = testHolder(deployment, { encryptionKeys: { secretKey: new Uint8Array(32), publicKey: lowOrder } });
+      const partials = await collectPartials([operator(1), operator(2)], testHolder(deployment));
+
+      for (const path of ["/v1/share", "/v1/sign"]) {
+        const answer = await call(operator(1), path, { ...shareBody(holder), partials });
+
+        expect(answer.status).toBe(400);
+        expect(answer.body).toMatchObject({ error: "INVALID_REQUEST", reason: "encryptionKey" });
+      }
+    });
+  });
+
   describe("refuses a presentation", () => {
     const cases: [string, () => Record<string, unknown>, string, string?][] = [
       [
@@ -360,11 +436,21 @@ describe("operator service", () => {
             testHolder(deployment, {
               nonce: presentationNonce(
                 holderCommitment(generateHolderSecret()),
+                generateEncryptionKeyPair().publicKey,
                 deployment.deployment.deploymentId,
                 BigInt(NOW)
               )
             })
           ),
+        "INVALID_PRESENTATION",
+        "TWDIW_ERROR_NONCE_MISMATCH"
+      ],
+      [
+        "sent with another encryption key than the one its nonce commits to",
+        () => ({
+          ...shareBody(testHolder(deployment)),
+          encryptionKey: bytesToHex(generateEncryptionKeyPair().publicKey)
+        }),
         "INVALID_PRESENTATION",
         "TWDIW_ERROR_NONCE_MISMATCH"
       ],
@@ -544,10 +630,12 @@ describe("operator service", () => {
       const other = testHolder(deployment, { credential: { phoneNumber: "0900000001" } });
       const [foreign] = await collectPartials([operator(1)], other);
       const [honest] = await attest([operator(1), operator(2)], testHolder(deployment));
-      const answer = await signWith(([, second]) => [foreign, second]);
+      const holder = testHolder(deployment);
+      const [, second] = await collectPartials([operator(1), operator(2)], holder);
+      const answer = await call(operator(1), "/v1/sign", { ...shareBody(holder), partials: [foreign, second] });
 
       expect(answer.status).toBe(200);
-      expect(answer.body["seed"]).toBe(honest?.seed);
+      expect(openAnswer(holder, "sign", answer.body)).toMatchObject({ seed: honest?.seed });
     });
 
     it("refuses a malformed partial", async () => {

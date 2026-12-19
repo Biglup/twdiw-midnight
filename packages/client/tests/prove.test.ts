@@ -34,6 +34,7 @@ const ATTESTATION: Attestation = {
   signatures: [SIGNATURE, undefined]
 };
 const CONTEXT = new Uint8Array(32).fill(9);
+const BINDING = new Uint8Array(32).fill(6);
 
 /** A contract handle that records its calls instead of proving. */
 interface FakeContract {
@@ -69,12 +70,12 @@ function fakeContract(): FakeContract {
     contract: {
       contractAddress: "0200",
       callTx: {
-        prove: (appContext, validUntil) => {
-          events.push({ appContext, validUntil });
+        prove: (appContext, binding, validUntil) => {
+          events.push({ appContext, binding, validUntil });
 
           return Promise.resolve({
             public: { txId: "tx" },
-            private: { result: { nullifier: new Uint8Array(32).fill(8), appContext } }
+            private: { result: { nullifier: new Uint8Array(32).fill(8), appContext, binding } }
           });
         }
       }
@@ -100,11 +101,12 @@ describe("witnessesFor", () => {
 });
 
 describe("proveForApp", () => {
-  it("stores the attestation as private state, then calls prove with a coarse time bound", async () => {
+  it("stores the attestation as private state, then calls prove with the binding and a coarse time bound", async () => {
     const fake = fakeContract();
     const proof = await proveForApp({
       attestation: ATTESTATION,
       appContext: CONTEXT,
+      binding: BINDING,
       contract: fake.contract,
       providers: fake.providers,
       privateStateId: "holder",
@@ -113,11 +115,12 @@ describe("proveForApp", () => {
 
     expect(fake.events).toEqual([
       { address: "0200", id: "holder", state: witnessesFor(ATTESTATION) },
-      { appContext: CONTEXT, validUntil: proofTimeBound(BigInt(NOW)) }
+      { appContext: CONTEXT, binding: BINDING, validUntil: proofTimeBound(BigInt(NOW)) }
     ]);
     expect(proof).toEqual({
       nullifier: new Uint8Array(32).fill(8),
       appContext: CONTEXT,
+      binding: BINDING,
       validUntil: proofTimeBound(BigInt(NOW)),
       txId: "tx"
     });
@@ -128,6 +131,7 @@ describe("proveForApp", () => {
     const options = {
       attestation: ATTESTATION,
       appContext: CONTEXT,
+      binding: BINDING,
       contract: fake.contract,
       providers: fake.providers,
       privateStateId: "holder"
@@ -149,11 +153,32 @@ describe("proveForApp", () => {
       proveForApp({
         attestation: ATTESTATION,
         appContext: new Uint8Array(31),
+        binding: BINDING,
         contract: fake.contract,
         providers: fake.providers,
         privateStateId: "holder",
         now: NOW
       })
     ).rejects.toThrow("App context must be 32 bytes");
+  });
+
+  it("refuses a binding that is not 32 bytes long", async () => {
+    const fake = fakeContract();
+
+    for (const binding of [new Uint8Array(31), new Uint8Array(33)]) {
+      await expect(
+        proveForApp({
+          attestation: ATTESTATION,
+          appContext: CONTEXT,
+          binding,
+          contract: fake.contract,
+          providers: fake.providers,
+          privateStateId: "holder",
+          now: NOW
+        })
+      ).rejects.toThrow(`Binding must be 32 bytes, got ${String(binding.length)}`);
+    }
+
+    expect(fake.events).toEqual([]);
   });
 });
